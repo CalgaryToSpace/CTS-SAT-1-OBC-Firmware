@@ -169,8 +169,8 @@ Running this blob triggers the extended beacon.
 //   clamped to a minimum of 1000). Only used if shorter than repeat_interval_ms. See note 13.
 //
 // Usage Example:
-// After uplinking the blob as "blobs/extended_beacon_v6.blob", run:
-// CTS1+exec_blob_from_fs(blobs/extended_beacon_v6.blob,0,9000;5)!
+// After uplinking the blob as "blobs/extended_beacon_v7.blob", run:
+// CTS1+exec_blob_from_fs(blobs/extended_beacon_v7.blob,0,9000;5)!
 // With a 9 second interval, ~8h of beacons are kept in the ring buffer.
 ```
 
@@ -190,7 +190,7 @@ Running this blob triggers the extended beacon.
     To change settings immediately, first `CTS1+agenda_delete_by_name(exec_blob_from_fs)`.
 5. To stop the recurring rescheduling of this blob after starting it, you can use reboot, or
     use `CTS1+agenda_delete_by_name(exec_blob_from_fs)`, or `CTS1+agenda_delete_all()`, or
-    schedule a `CTS1+exec_blob_from_fs(blobs/extended_beacon_v6.blob,0,0)!` (run-once mode,
+    schedule a `CTS1+exec_blob_from_fs(blobs/extended_beacon_v7.blob,0,0)!` (run-once mode,
     which doesn't reschedule) for when you want the chain to end.
 6. (v5+) The beacon is always sent first. Storage and history downlink problems (e.g., filesystem
     not mounted) never prevent the live beacon from being sent, nor the blob from rescheduling.
@@ -198,8 +198,9 @@ Running this blob triggers the extended beacon.
     no historical beacons are downlinked that run.
 8. (v5+) Nothing historical is downlinked until the first ring file fills
     (`BEACON_RING_RECORDS_PER_FILE` = 180 beacons), because the file being written is never downlinked.
-9. (v5+) Historical beacons are sent with the same packet type, but with version string ` S6\0`
-    (instead of ` X6\0`). (v5 used ` S5\0` and ` X5\0`.)
+9. (v5+) Historical beacons are sent with the same packet type, but with version string ` S7\0`
+    (instead of ` X7\0`). (v6 used ` S6\0` and ` X6\0`; v5 used ` S5\0` and ` X5\0`.)
+    v7 keeps (and downlinks) the ring stored by v6, re-tagging those records as ` S6\0`.
 10. (v5+) Beacons are stored in LittleFS under `beacon_ring/`, as a ring of `BEACON_RING_FILE_COUNT` = 20 files
     (`beacon_ring/r0.bin` .. `beacon_ring/r19.bin`), each holding `BEACON_RING_RECORDS_PER_FILE` = 180
     fixed-size records (one raw 198-byte beacon each). When the current file fills, the blob advances to
@@ -230,13 +231,13 @@ To start the extended beacon, repeating every 9 seconds, also sending 5 historic
 (with a 9 second interval, ~8h of beacons are kept in the ring buffer), run:
 
 ```
-CTS1+exec_blob_from_fs(blobs/extended_beacon_v6.blob,0,9000;5)!
+CTS1+exec_blob_from_fs(blobs/extended_beacon_v7.blob,0,9000;5)!
 ```
 
 To store beacons every 2 seconds (instead of the default 1.5 s) while the MPI is sensing:
 
 ```
-CTS1+exec_blob_from_fs(blobs/extended_beacon_v6.blob,0,9000;5;mpi_interval_ms=2000)!
+CTS1+exec_blob_from_fs(blobs/extended_beacon_v7.blob,0,9000;5;mpi_interval_ms=2000)!
 ```
 
 ### Versions
@@ -293,6 +294,11 @@ CTS1+exec_blob_from_fs(blobs/extended_beacon_v6.blob,0,9000;5;mpi_interval_ms=20
     * New: MPI fast mode (enabled by default). While the MPI is sensing, beacons are stored every `mpi_interval_ms`
       (new kwarg, default 1500 ms), with the live beacon still sent at about the normal interval.
     * New: History during MPI recordings is prioritized and downlinked extra in longer chains of history (beyond `history_count` argument).
+* v7
+    * No changes to the packet format or packet ID, other than the version string.
+    * Has version string ` X7\0` (live beacons), and ` S7\0` (ring-stored beacons, when downlinked as history).
+    * Change: Accepts the ring stored by v6 (` X6\0` records), so history survives the upgrade. Those
+      records are downlinked as ` S6\0`.
 
 ## `blobs/adcs_get_latest_sd_file_v{1,2}.blob`
 
