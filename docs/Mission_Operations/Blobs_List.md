@@ -635,6 +635,29 @@ CTS1+exec_blob_from_fs(blobs/recover_i2c_v1.blob,0,1;ENSURE_RECOVERED)!
 4. `bus_clear_pulses` is `null` if no bus clear was done, else the number of SCL pulses before SDA went high. `init_status` is `null` if no reset was done, else the `HAL_I2C_Init` status (0 = OK).
 
 
+## `blobs/force_eps_watchdog_reset_v1.blob`
+
+Blob to test the EPS watchdog: stalls the OBC for 6 minutes (petting only the STM32 watchdog), so the EPS watchdog (300 s timeout) should power-cycle the whole satellite ~5 minutes in.
+
+The main motivation of this blob is to confirm that the EPS watchdog still functions when the EPS is in the glitched reporting-zeros state.
+
+### Description
+
+Takes no args. Busy-waits with `HAL_Delay(10 s)` then `STM32_pet_watchdog()`, in a loop, for 6 minutes. Since tasks are cooperative, `TASK_service_eps_watchdog` never runs during the stall. A warning is logged at the start, so the reason for the reset is in the logs.
+
+If the stall finishes without a reset, the blob returns 1 with the response `force_eps_watchdog_reset_v1: stalled for 360 s, but the EPS watchdog did not reset the satellite`, and the OBC carries on as normal.
+
+### Example Usage
+
+```
+# First, enable logging via UHF radio to see the progress/counter messages.
+CTS1+log_set_sink_enabled_state(1,1)!
+
+# Run the blob to force the EPS watchdog reset.
+CTS1+exec_blob_from_fs(blobs/force_eps_watchdog_reset_v1.blob,0,0)!
+```
+
+
 ## `blobs/analyze_mpi_data_v{1,2}.blob`
 
 Blob to summarize an MPI science data file on-orbit (SHA256 and CRC16, frame counts, time syncs, date range, end-of-recording footer, and likely ion signals), to decide whether it's worth downlinking, and which byte ranges of it.
