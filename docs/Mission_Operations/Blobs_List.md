@@ -635,6 +635,36 @@ CTS1+exec_blob_from_fs(blobs/recover_i2c_v1.blob,0,1;ENSURE_RECOVERED)!
 4. `bus_clear_pulses` is `null` if no bus clear was done, else the number of SCL pulses before SDA went high. `init_status` is `null` if no reset was done, else the `HAL_I2C_Init` status (0 = OK).
 
 
+## `blobs/enable_ax100_uart_fifo_v1.blob`
+
+Blob to enable the FIFO on the AX100 UART (USART2), which the flight firmware disables at boot by mistake (causing some uplinked commands to arrive with corrupted arguments). If the FIFO is already enabled, it does nothing.
+
+### Description
+
+No args. Reads USART2 `CR1`; if `FIFOEN` (bit 29) is clear, calls `HAL_UARTEx_EnableFifoMode` with interrupts disabled. Returns 0 if the FIFO is enabled at the end, 1 if not.
+
+The response is tightly-packed JSON, like:
+
+```json
+{
+    "action": "enable_ax100_uart_fifo_v1", "did_enable": true, "hal_status": 0,
+    "before": {"CR1":"0x0000002d","fifo_mode":"0x0"},
+    "after": {"CR1":"0x2000002d","fifo_mode":"0x20000000"}
+}
+```
+
+### Example Usage
+
+```
+CTS1+exec_blob_from_fs(blobs/enable_ax100_uart_fifo_v1.blob,0,0)!
+```
+
+### Notes
+
+1. `did_enable` is `false` and `hal_status` is `null` if the FIFO was already enabled (NO-OP).
+2. The change doesn't survive a reboot. Re-run after every OBC reset.
+
+
 ## `blobs/analyze_mpi_data_v{1,2}.blob`
 
 Blob to summarize an MPI science data file on-orbit (SHA256 and CRC16, frame counts, time syncs, date range, end-of-recording footer, and likely ion signals), to decide whether it's worth downlinking, and which byte ranges of it.
