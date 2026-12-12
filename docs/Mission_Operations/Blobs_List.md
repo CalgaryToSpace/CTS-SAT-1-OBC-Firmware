@@ -647,7 +647,7 @@ The response is tightly-packed JSON, like:
 
 ```json
 {
-    "action": "enable_ax100_uart_fifo_v1", "did_enable": true, "hal_status": 0,
+    "action": "enable_ax100_uart_fifo_v1", "uart_num": 2, "success": true, "did_enable": true, "hal_status": 0,
     "before": {"CR1":"0x0000002d","fifo_mode":"0x0"},
     "after": {"CR1":"0x2000002d","fifo_mode":"0x20000000"}
 }
@@ -661,8 +661,9 @@ CTS1+exec_blob_from_fs(blobs/enable_ax100_uart_fifo_v1.blob,0,0)!
 
 ### Notes
 
-1. `did_enable` is `false` and `hal_status` is `null` if the FIFO was already enabled (NO-OP).
-2. The change doesn't survive a reboot. Re-run after every OBC reset.
+1. `success` is `true` if the FIFO is enabled at the end (whether this run enabled it or it already was). Matches return code 0.
+2. `did_enable` is `false` and `hal_status` is `null` if the FIFO was already enabled (NO-OP).
+3. The change doesn't survive a reboot. Re-run after every OBC reset.
 
 
 ## `blobs/analyze_mpi_data_v{1,2}.blob`

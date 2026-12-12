@@ -12,8 +12,9 @@
 //    re-arm a reception between its CR1 read and write).
 //
 // Response Format (JSON):
-// {"action":"enable_ax100_uart_fifo_v1","did_enable":true,"hal_status":0,
+// {"action":"enable_ax100_uart_fifo_v1","uart_num":2,"success":true,"did_enable":true,"hal_status":0,
 //  "before":{"CR1":"0x0000002d","fifo_mode":"0x0"},"after":{"CR1":"0x2000002d","fifo_mode":"0x20000000"}}
+//  - success is true if the FIFO is enabled at the end (same as return code 0).
 //  - did_enable is false (and hal_status is null) if the FIFO was already enabled.
 //  - CR1 bit 29 = FIFOEN. fifo_mode is the HAL handle's FifoMode (0x20000000 = enabled).
 //
@@ -60,6 +61,7 @@ uint8_t blob_main(
     }
 
     const uint32_t cr1_after = huart2.Instance->CR1;
+    const bool success = (cr1_after & USART_CR1_FIFOEN) != 0;
 
     char hal_status_str[5]; // Fits "null".
     if (hal_status < 0) {
@@ -71,13 +73,13 @@ uint8_t blob_main(
 
     snprintf(
         response_buf, response_buf_len,
-        "{\"action\":\"%s\",\"did_enable\":%s,\"hal_status\":%s,"
+        "{\"action\":\"%s\",\"uart_num\":2,\"success\":%s,\"did_enable\":%s,\"hal_status\":%s,"
         "\"before\":{\"CR1\":\"0x%08lx\",\"fifo_mode\":\"0x%lx\"},"
         "\"after\":{\"CR1\":\"0x%08lx\",\"fifo_mode\":\"0x%lx\"}}",
-        BLOB_NAME, do_enable ? "true" : "false", hal_status_str,
+        BLOB_NAME, success ? "true" : "false", do_enable ? "true" : "false", hal_status_str,
         cr1_before, fifo_mode_before,
         cr1_after, huart2.FifoMode
     );
 
-    return (cr1_after & USART_CR1_FIFOEN) ? 0 : 1;
+    return success ? 0 : 1;
 }
