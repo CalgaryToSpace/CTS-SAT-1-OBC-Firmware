@@ -585,7 +585,7 @@ Companion to `extended_beacon_v6+`: scans every beacon stored in the beacon ring
 
 ```c
 // Args Format: <filters>  or  <filters>;kwarg1=val;kwarg2=val
-// - filters: Comma-separated list. A beacon is sent if it matches ANY of them.
+// - filters: Filter name.
 //   - MPI_POWERED: an MPI EPS channel (CH4 5V_MPI or CH12 12V_MPI) is on in eps_enabled_channels_bitfield.
 //   - MPI_ACTIVE: mpi_rx_mode_enum is MPI_RX_MODE_SENSING_MODE.
 //   - ALL: every stored beacon (use with the timestamp kwargs).
@@ -606,7 +606,7 @@ The response is tightly-packed JSON, like:
 ### Example Usage
 
 ```
-CTS1+exec_blob_from_fs(blobs/get_stored_beacons_v1.blob,0,MPI_POWERED,MPI_ACTIVE)!
+CTS1+exec_blob_from_fs(blobs/get_stored_beacons_v1.blob,0,MPI_POWERED)!
 CTS1+exec_blob_from_fs(blobs/get_stored_beacons_v1.blob,0,MPI_ACTIVE;start_unix_ms=1764900000000;max_count=500)!
 ```
 
