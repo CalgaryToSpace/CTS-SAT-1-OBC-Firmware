@@ -72,6 +72,8 @@ uint8_t blob_main(
     for (uint32_t elapsed_ms = 0; elapsed_ms < STALL_DURATION_MS; elapsed_ms += PET_INTERVAL_MS) {
         HAL_Delay(PET_INTERVAL_MS);
         STM32_pet_watchdog();
+
+        // TODO(v2): A log message with the countdown here would be excellent.
     }
 
     snprintf(
