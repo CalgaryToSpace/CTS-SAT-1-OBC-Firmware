@@ -40,7 +40,56 @@ jobs:
       - name: Ensure build was successful (check ELF artifact exists)
         run: |
           ls -l ./firmware/build/CTS-SAT-1_FW.elf
-  
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: firmware
+          path: |
+            firmware/build/CTS-SAT-1_FW.elf
+            firmware/build/CTS-SAT-1_FW.hex
+            firmware/build/CTS-SAT-1_FW.bin
+            firmware/build/CTS-SAT-1_FW.map
+          if-no-files-found: error
+
+  build-blobs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup C build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y make gcc-arm-none-eabi
+
+      - name: Build all blobs
+        working-directory: misc_tools/exec_blob
+        run: |
+          set -e
+          for makefile in */Makefile; do
+            echo
+            echo "################################################################"
+            echo "####"
+            echo "####  BUILDING BLOB: $(dirname "$makefile")"
+            echo "####"
+            echo "################################################################"
+            echo
+            make -C "$(dirname "$makefile")"
+          done
+          mkdir -p ../../blobs_out
+          cp */build/*.blob ../../blobs_out/
+          ls -l ../../blobs_out
+          echo
+          echo "SHA256 hashes of each blob:"
+          (cd ../../blobs_out && sha256sum *.blob)
+
+      - name: Upload blobs artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: blobs
+          path: blobs_out/
+          if-no-files-found: error
+
   validate-telecommand-structs-and-docs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
