@@ -299,6 +299,9 @@ CTS1+exec_blob_from_fs(blobs/extended_beacon_v7.blob,0,9000;5;mpi_interval_ms=20
     * Has version string ` X7\0` (live beacons), and ` S7\0` (ring-stored beacons, when downlinked as history).
     * Change: Accepts the ring stored by v6 (` X6\0` records), so history survives the upgrade. Those
       records are downlinked as ` S6\0`.
+    * New: Each run first checks I2C1 for a stuck peripheral, and resets the STM32's I2C1 peripheral if so
+      (same as `recover_i2c_v1`'s peripheral reset, without the bus-clear bit-banging). The repair count
+      (since cold-init) is in the response as `i2c1_repairs=N`.
 
 ## `blobs/adcs_get_latest_sd_file_v{1,2}.blob`
 

@@ -78,6 +78,9 @@
 // 14. (v6+) If a history run reaches a stored beacon with `mpi_rx_mode_enum` = sensing, the run is
 //     extended to 50 beacons total (or the end of that ring file, if sooner), even past history_count.
 //     This prioritizes downlinking the beacons stored while the MPI was active.
+// 15. (v7+) Each run starts by checking I2C1 (stack bus: EPS, ADCS, etc.) for a stuck peripheral, and if
+//     stuck, resets the STM32's I2C1 peripheral (same as `recover_i2c_v1`'s peripheral reset; no
+//     bus-clear bit-banging). Repairs are counted in `i2c1_repairs` in the response, and logged.
 //
 // ------ Implementation Notes ----------------
 //
@@ -145,6 +148,11 @@
 #include "obc_systems/external_led_and_rbf.h"
 #include "comms_drivers/ax100_tx.h"
 #include "comms_drivers/comms_tx.h"
+
+// I2C1 recovery (hi2c1, I2C1 pins, HAL_I2C_Init, RCC reset macros).
+#define USE_HAL_DRIVER 1
+#define STM32L4R5xx 1
+#include "main.h"
 
 // Beacon v2 contents (includes).
 #include "obc_systems/adc_vbat_monitor.h"
@@ -582,8 +590,8 @@ _Static_assert(sizeof(BEACON_ring_cursor_file_t) == 12, "BEACON_ring_cursor_file
 extern uint8_t beacon_ring_state_base[];
 
 #define BEACON_RING_STATE_REGION_LEN 0x100u // Must match BEACON_RING's LENGTH in ../blobs_persistent_sram_regions.ld.
-// Bumped whenever the layout changes (last: last_live_tx_uptime_ms), so older state is treated as cold.
-#define BEACON_RING_STATE_MAGIC 0xBEAC0107u
+// Bumped whenever the layout changes (last: i2c1_repair_count), so older state is treated as cold.
+#define BEACON_RING_STATE_MAGIC 0xBEAC0108u
 
 // NOT packed, deliberately: it holds a live lfs_file_t that littlefs accesses through an ordinary
 // (alignment-assuming) pointer. Same as GNSS_ring_state_t.
@@ -600,6 +608,7 @@ typedef struct {
     uint32_t stored_record_count; // Total records written to LittleFS, since cold-init.
     uint32_t store_failure_count; // Failed attempts to store a record, since cold-init.
     uint32_t tx_failure_count; // Failed AX100 transmissions, since cold-init.
+    uint32_t i2c1_repair_count; // I2C1 peripheral resets done at the start of a run, since cold-init.
 
     // Heap allocation holding BEACON_REBOOT_CANARY_MAGIC, used to spot reboots that left this SRAM
     // block intact. NULL until the first allocation. See detect_reboot_via_heap_canary().
@@ -1122,6 +1131,36 @@ static uint8_t count_distinct_pending_tcmds() {
         }
     }
     return (uint8_t)distinct_count;
+}
+
+/// @brief (v7+) If I2C1 looks stuck, reset the STM32's I2C1 peripheral (RCC reset + HAL_I2C_Init).
+/// @details Same stuck check and peripheral reset as `recover_i2c_v1` (ENSURE_RECOVERED, minus the
+///     bit-banged bus clear). No transfer is ever legitimately in progress here (blobs run inside a
+///     telecommand, cooperative scheduling), so an idle bus has BUSY clear, a READY unlocked handle,
+///     and both lines high. HAL_I2C_DeInit isn't in the flight firmware, hence the RCC reset.
+/// @return true if a reset was done.
+static bool ensure_i2c1_recovered() {
+    const uint8_t scl = (PIN_STACK_I2C1_SCL_GPIO_Port->IDR & PIN_STACK_I2C1_SCL_Pin) ? 1 : 0;
+    const uint8_t sda = (PIN_STACK_I2C1_SDA_GPIO_Port->IDR & PIN_STACK_I2C1_SDA_Pin) ? 1 : 0;
+    const bool busy = __HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BUSY) != RESET;
+    if (!busy && (hi2c1.State == HAL_I2C_STATE_READY) && (hi2c1.Lock == HAL_UNLOCKED) && scl && sda) {
+        return false;
+    }
+
+    const uint32_t isr_before = hi2c1.Instance->ISR;
+    const uint8_t state_before = hi2c1.State;
+    __HAL_RCC_I2C1_FORCE_RESET();
+    __HAL_RCC_I2C1_RELEASE_RESET();
+    hi2c1.State = HAL_I2C_STATE_RESET; // Makes HAL_I2C_Init re-run MspInit and unlock the handle.
+    const HAL_StatusTypeDef init_status = HAL_I2C_Init(&hi2c1);
+
+    blob_log(
+        (init_status == HAL_OK) ? LOG_SEVERITY_WARNING : LOG_SEVERITY_ERROR,
+        "I2C1 reset: before ISR=0x%08lX state=0x%02X scl=%u sda=%u; init=%d, after ISR=0x%08lX, success=%s",
+        isr_before, state_before, scl, sda, init_status, hi2c1.Instance->ISR,
+        (init_status == HAL_OK) ? "true" : "false"
+    );
+    return true;
 }
 
 
@@ -1959,6 +1998,9 @@ uint8_t blob_main(
         args_str
     );
 
+    // First, before anything touches I2C1. Counted below, once g_state is known-good.
+    const bool i2c1_repaired = ensure_i2c1_recovered();
+
     const uint16_t args_str_len = strlen(args_str);
     uint16_t pos = 0;
 
@@ -2068,6 +2110,10 @@ uint8_t blob_main(
         reset_to_fresh_state(true);
     }
 
+    if (i2c1_repaired) {
+        g_state->i2c1_repair_count++;
+    }
+
     // Fill the beacon packet.
     COMMS_beacon_extended_packet_v5plus_t beacon_packet;
     uint8_t peripheral_comms_error_count = 0;
@@ -2143,16 +2189,17 @@ uint8_t blob_main(
     }
 
     // Ring summary, appended to every response below.
-    char ring_msg[110];
+    char ring_msg[140];
     snprintf(
         ring_msg, sizeof(ring_msg),
-        ", store=%s, cursor=r%d/%d%s, stored=%lu, store_fails=%lu, tx_fails=%lu, history_sent=%d/%d%s",
+        ", store=%s, cursor=r%d/%d%s, stored=%lu, store_fails=%lu, tx_fails=%lu, i2c1_repairs=%lu, history_sent=%d/%d%s",
         ext_beacon_blob_error_to_str(store_status),
         g_state->write_file_idx, g_state->write_record_idx,
         g_state->has_wrapped ? " (wrapped)" : "",
         g_state->stored_record_count,
         g_state->store_failure_count,
         g_state->tx_failure_count,
+        g_state->i2c1_repair_count,
         history_sent_count, history_sent_count + history_fail_count,
         skip_history_for_mpi ? " (mpi_active)" : ""
     );
