@@ -599,6 +599,7 @@ typedef struct {
 
     uint32_t stored_record_count; // Total records written to LittleFS, since cold-init.
     uint32_t store_failure_count; // Failed attempts to store a record, since cold-init.
+    uint32_t tx_failure_count; // Failed AX100 transmissions, since cold-init.
 
     // Heap allocation holding BEACON_REBOOT_CANARY_MAGIC, used to spot reboots that left this SRAM
     // block intact. NULL until the first allocation. See detect_reboot_via_heap_canary().
@@ -2122,16 +2123,14 @@ uint8_t blob_main(
     }
 
     if (tx_status != 0) {
-        ring_close_open_file(); // Not rescheduling; commit what we have.
-        snprintf(
-            response_buf, response_buf_len,
-            "%s error: %s (%d)%s%s", // %d = AX100_downlink_bytes() result. Likely will never see this error message.
-            BLOB_NAME,
+        g_state->tx_failure_count++;
+
+        blob_log(
+            LOG_SEVERITY_WARNING, "%s -> %d (%lu times)",
             ext_beacon_blob_error_to_str(BLOB_ERR_DOWNLINK_FAILED),
             tx_status,
-            "", ""
+            g_state->tx_failure_count
         );
-        return BLOB_ERR_DOWNLINK_FAILED;
     }
 
     // Downlink a random consecutive run of historical beacons, unless the MPI is actively
@@ -2147,12 +2146,13 @@ uint8_t blob_main(
     char ring_msg[110];
     snprintf(
         ring_msg, sizeof(ring_msg),
-        ", store=%s, cursor=r%d/%d%s, stored=%lu, store_fails=%lu, history_sent=%d/%d%s",
+        ", store=%s, cursor=r%d/%d%s, stored=%lu, store_fails=%lu, tx_fails=%lu, history_sent=%d/%d%s",
         ext_beacon_blob_error_to_str(store_status),
         g_state->write_file_idx, g_state->write_record_idx,
         g_state->has_wrapped ? " (wrapped)" : "",
-        (unsigned long)g_state->stored_record_count,
-        (unsigned long)g_state->store_failure_count,
+        g_state->stored_record_count,
+        g_state->store_failure_count,
+        g_state->tx_failure_count,
         history_sent_count, history_sent_count + history_fail_count,
         skip_history_for_mpi ? " (mpi_active)" : ""
     );
