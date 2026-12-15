@@ -12,6 +12,24 @@ Blobs are executed using the `CTS1+exec_blob_from_fs(blob_file,0,arguments_passe
 
 The following is the list of blobs which are ready-to-use on FrontierSat.
 
+## Table of Contents
+
+- [`blobs/hello_world_v1.blob`](#blobshello_world_v1blob)
+- [`blobs/copy_file_v1.blob`](#blobscopy_file_v1blob)
+- [`blobs/bulk_downlink_start_v{2,3}.blob`](#blobsbulk_downlink_start_v23blob)
+- [`blobs/extended_beacon_v{2,3,4,5,6}.blob`](#blobsextended_beacon_v23456blob)
+- [`blobs/adcs_get_latest_sd_file_v{1,2}.blob`](#blobsadcs_get_latest_sd_file_v12blob)
+- [`blobs/gnss_bestxyzb_ring_v1.blob`](#blobsgnss_bestxyzb_ring_v1blob)
+- [`blobs/gnss_bestxyzb_ring_v2.blob` and `blobs/gnss_bestxyzb_ring_v3-dev.blob`](#blobsgnss_bestxyzb_ring_v2blob-and-blobsgnss_bestxyzb_ring_v3-devblob)
+- [`blobs/get_file_map_v1.blob`](#blobsget_file_map_v1blob)
+- [`blobs/get_stored_beacons_v1.blob`](#blobsget_stored_beacons_v1blob)
+- [`blobs/recover_i2c_v1.blob`](#blobsrecover_i2c_v1blob)
+- [`blobs/force_eps_watchdog_reset_v1.blob`](#blobsforce_eps_watchdog_reset_v1blob)
+- [`blobs/enable_ax100_uart_fifo_v1.blob`](#blobsenable_ax100_uart_fifo_v1blob)
+- [`blobs/analyze_mpi_data_v{1,2}.blob`](#blobsanalyze_mpi_data_v12blob)
+- [`blobs/adcs_tweak_config_v1.blob`](#blobsadcs_tweak_config_v1blob)
+- [`blobs/camera_capture_v2.blob`](#blobscamera_capture_v2blob)
+
 ## `blobs/hello_world_v1.blob`
 
 Basic, tiny proof-of-concept blob which simply prints back `Hello world from blob`.
