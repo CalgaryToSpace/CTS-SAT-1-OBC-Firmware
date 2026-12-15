@@ -67,11 +67,21 @@ jobs:
         run: |
           set -e
           for makefile in */Makefile; do
+            echo
+            echo "################################################################"
+            echo "####"
+            echo "####  BUILDING BLOB: $(dirname "$makefile")"
+            echo "####"
+            echo "################################################################"
+            echo
             make -C "$(dirname "$makefile")"
           done
           mkdir -p ../../blobs_out
           cp */build/*.blob ../../blobs_out/
           ls -l ../../blobs_out
+          echo
+          echo "SHA256 hashes of each blob:"
+          (cd ../../blobs_out && sha256sum *.blob)
 
       - name: Upload blobs artifact
         uses: actions/upload-artifact@v7
