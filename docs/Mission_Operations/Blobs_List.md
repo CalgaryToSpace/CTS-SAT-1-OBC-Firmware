@@ -577,6 +577,45 @@ CTS1+exec_blob_from_fs(blobs/get_file_map_v1.blob,0,your_file.bin;minimum_null_l
 3. If the response doesn't fit in the response buffer, it's silently cut off (incomplete JSON). Re-run with a larger `minimum_null_length` to fit fewer null ranges.
 
 
+## `blobs/get_stored_beacons_v1.blob`
+
+Companion to `extended_beacon_v6+`: scans every beacon stored in the beacon ring (all files in `beacon_ring/`) and downlinks the ones matching a filter (e.g., stored while the MPI was powered or active).
+
+### Description
+
+```c
+// Args Format: <filters>  or  <filters>;kwarg1=val;kwarg2=val
+// - filters: Filter name.
+//   - MPI_POWERED: an MPI EPS channel (CH4 5V_MPI or CH12 12V_MPI) is on in eps_enabled_channels_bitfield.
+//   - MPI_ACTIVE: mpi_rx_mode_enum is MPI_RX_MODE_SENSING_MODE.
+//   - ALL: every stored beacon (use with the timestamp kwargs).
+// Supported kwargs:
+//  - start_unix_ms: Only beacons with unix_epoch_time_ms >= this. Default: no limit.
+//  - end_unix_ms: Only beacons with unix_epoch_time_ms < this. Default: no limit.
+//  - max_count: Stop after sending this many beacons. Default: 300.
+// The run also stops after 50 seconds, whichever comes first.
+```
+
+The response is tightly-packed JSON, like:
+
+```json
+{"action":"get_stored_beacons_v1","scanned":3600,"matched":412,"sent":300,"tx_failed":0,
+ "invalid":0,"files_read":20,"hit_max_count":1,"hit_time_limit":0}
+```
+
+### Example Usage
+
+```
+CTS1+exec_blob_from_fs(blobs/get_stored_beacons_v1.blob,0,MPI_POWERED)!
+CTS1+exec_blob_from_fs(blobs/get_stored_beacons_v1.blob,0,MPI_ACTIVE;start_unix_ms=1764900000000;max_count=500)!
+```
+
+### Notes
+
+1. Pacing: the AX100 TX queue holds ~20 packets. The first ~19 go back-to-back, then each send waits for the queue to drain at `COMMS_bulk_downlink_delay_per_packet_ms` per packet (default 208 ms).
+2. Blocks the telecommand executor while running (it pets the STM32 watchdog itself), for at most 50 seconds (~230 beacons at 208 ms/packet). If `hit_time_limit` is 1, the scan stopped early, so `scanned`/`matched` only cover part of the ring. If `hit_max_count` or `hit_time_limit` is 1, re-run with a narrower `start_unix_ms`/`end_unix_ms` window (sent beacons are the first matches in file order, not the oldest).
+
+
 ## `blobs/recover_i2c_v1.blob`
 
 Blob to diagnose and recover a stuck I2C bus (e.g., I2C1 stuck BUSY, so AX100 downlinks and ADCS commands all fail) without rebooting the OBC.
@@ -633,6 +672,29 @@ CTS1+exec_blob_from_fs(blobs/recover_i2c_v1.blob,0,1;ENSURE_RECOVERED)!
     * `SCL_LOW`/`SDA_LOW`: the line is held low, by the OBC or a device
 3. The peripheral reset is an RCC reset plus `HAL_I2C_Init` (which also re-runs `HAL_I2C_MspInit`), giving the same config as at boot. `HAL_I2C_DeInit` isn't in the flight firmware, so it isn't used.
 4. `bus_clear_pulses` is `null` if no bus clear was done, else the number of SCL pulses before SDA went high. `init_status` is `null` if no reset was done, else the `HAL_I2C_Init` status (0 = OK).
+
+
+## `blobs/force_eps_watchdog_reset_v1.blob`
+
+Blob to test the EPS watchdog: stalls the OBC for 6 minutes (petting only the STM32 watchdog), so the EPS watchdog (300 s timeout) should power-cycle the whole satellite ~5 minutes in.
+
+The main motivation of this blob is to confirm that the EPS watchdog still functions when the EPS is in the glitched reporting-zeros state.
+
+### Description
+
+Takes no args. Busy-waits with `HAL_Delay(10 s)` then `STM32_pet_watchdog()`, in a loop, for 6 minutes. Since tasks are cooperative, `TASK_service_eps_watchdog` never runs during the stall. A warning is logged at the start, so the reason for the reset is in the logs.
+
+If the stall finishes without a reset, the blob returns 1 with the response `force_eps_watchdog_reset_v1: stalled for 360 s, but the EPS watchdog did not reset the satellite`, and the OBC carries on as normal.
+
+### Example Usage
+
+```
+# First, enable logging via UHF radio to see the progress/counter messages.
+CTS1+log_set_sink_enabled_state(1,1)!
+
+# Run the blob to force the EPS watchdog reset.
+CTS1+exec_blob_from_fs(blobs/force_eps_watchdog_reset_v1.blob,0,0)!
+```
 
 
 ## `blobs/enable_ax100_uart_fifo_v1.blob`
