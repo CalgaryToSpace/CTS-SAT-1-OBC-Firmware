@@ -167,6 +167,8 @@ Running this blob triggers the extended beacon.
 // Supported kwargs:
 // - mpi_interval_ms: Repeat interval while the MPI is in active (sensing) mode (default 1500,
 //   clamped to a minimum of 1000). Only used if shorter than repeat_interval_ms. See note 13.
+// - mpi_history_count: Length a history run is extended to once it reaches a beacon stored while
+//   the MPI was sensing (default 30, clamped to a maximum of 50). See note 14.
 //
 // Usage Example:
 // After uplinking the blob as "blobs/extended_beacon_v7.blob", run:
@@ -222,7 +224,8 @@ Running this blob triggers the extended beacon.
     `<repeat_interval_ms>` (to keep the radio quiet for the MPI, and leave room for uplinks).
     Note: the ring holds 3600 beacons, so at 1.5 s it only spans 90 minutes of MPI operation.
 14. (v6+) If a history run reaches a stored beacon with `mpi_rx_mode_enum` = sensing, the run is
-    extended to 50 beacons total (or the end of that ring file, if sooner), even past `history_count`.
+    extended to `mpi_history_count` beacons total (default 30), or the end of that
+    ring file if sooner, even past `history_count`.
     This prioritizes downlinking the beacons stored while the MPI was active.
 
 ### Example Usage
@@ -302,6 +305,8 @@ CTS1+exec_blob_from_fs(blobs/extended_beacon_v7.blob,0,9000;5;mpi_interval_ms=20
     * New: Each run first checks I2C1 for a stuck peripheral, and resets the STM32's I2C1 peripheral if so
       (same as `recover_i2c_v1`'s peripheral reset, without the bus-clear bit-banging). The repair count
       (since cold-init) is in the response as `i2c1_repairs=N`.
+    * New: `mpi_history_count` kwarg sets how far a history run is extended once it reaches an MPI-sensing
+      beacon. Default lowered from 50 to 30 (max 50). The AX100 downlink queue depth seems to be ~20 packets.
 
 ## `blobs/adcs_get_latest_sd_file_v{1,2}.blob`
 

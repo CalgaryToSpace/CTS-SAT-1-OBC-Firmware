@@ -19,6 +19,8 @@
 // Supported kwargs:
 // - mpi_interval_ms: Repeat interval while the MPI is in active (sensing) mode (default 1500,
 //   clamped to a minimum of 1000). Only used if shorter than repeat_interval_ms. See note 13.
+// - mpi_history_count: Length a history run is extended to once it reaches a beacon stored while
+//   the MPI was sensing (default 30, clamped to a maximum of 50). See note 14.
 //
 // Usage Example:
 // After uplinking the blob as "blobs/extended_beacon_v7.blob", run:
@@ -76,7 +78,8 @@
 //     <repeat_interval_ms> (to keep the radio quiet for the MPI, and leave room for uplinks).
 //     Note: the ring holds 3600 beacons, so at 1.5 s it only spans 90 minutes of MPI operation.
 // 14. (v6+) If a history run reaches a stored beacon with `mpi_rx_mode_enum` = sensing, the run is
-//     extended to 50 beacons total (or the end of that ring file, if sooner), even past history_count.
+//     extended to `mpi_history_count` beacons total (default 30; v6 always used 50), or the end of that
+//     ring file if sooner, even past history_count.
 //     This prioritizes downlinking the beacons stored while the MPI was active.
 // 15. (v7+) Each run starts by checking I2C1 (stack bus: EPS, ADCS, etc.) for a stuck peripheral, and if
 //     stuck, resets the STM32's I2C1 peripheral (same as `recover_i2c_v1`'s peripheral reset; no
@@ -118,7 +121,8 @@
 // without a reboot). Each resets the write cursor to r0.bin record 0 and zeroes the counters, so
 // the ring refills from scratch, and the old files are excluded from downlink. In none of the
 // four is the handle trusted, so it's dropped without being closed, and its uncommitted records
-// are simply lost. Each then tries to recover the cursor from the filesystem (see Recovery above). Unlike the GNSS ring blob, an unmounted filesystem doesn't stop this blob: the
+// are simply lost. Each then tries to recover the cursor from the filesystem (see Recovery above).
+// Unlike the GNSS ring blob, an unmounted filesystem doesn't stop this blob: the
 // live beacon is still sent, and the blob still reschedules itself.
 //
 // On (re)opening a part-full file (e.g., after a run-once exit closed it), we seek to the
@@ -417,6 +421,9 @@ typedef struct {
     // replace, so end_message and all the fields after it keep their v2-v4 offsets.
     uint8_t reserved_v5[7];
 
+    // TODO: Add boot_count (based on the boot log jsonl file)
+    // TODO: Add counter of the I2C resets
+
     // End v5+ fields.
 
     // "END\0" on basic packets.
@@ -562,7 +569,8 @@ _Static_assert(
 #define BEACON_RING_PATH_MAX_LEN 32 // Enough for "beacon_ring/r<n>.bin".
 #define BEACON_RING_CURSOR_PATH BEACON_RING_DIR "/cursor.bin"
 #define BEACON_HISTORY_COUNT_MAX 50
-#define BEACON_HISTORY_MPI_EXTENDED_MAX 50 // A run reaching an MPI-sensing beacon is extended to this many (note 14).
+#define BEACON_HISTORY_MPI_EXTENDED_DEFAULT 30 // Default mpi_history_count kwarg (note 14).
+#define BEACON_HISTORY_MPI_EXTENDED_MAX 50 // mpi_history_count kwarg is clamped to at most this.
 #define BEACON_MPI_INTERVAL_MS_DEFAULT 1500 // Default mpi_interval_ms kwarg.
 #define BEACON_MPI_INTERVAL_MS_MIN 1000 // mpi_interval_ms kwarg is clamped to at least this. // Max historical beacons downlinked per run (history_count arg is clamped).
 
@@ -1851,12 +1859,12 @@ static bool ring_recover_from_fs() {
 ///     from a live beacon.
 ///
 ///     If any record sent has mpi_rx_mode_enum = sensing, the run is extended to
-///     BEACON_HISTORY_MPI_EXTENDED_MAX records (or the end of the file, if sooner), to prioritize
+///     `mpi_history_count` records (or the end of the file, if sooner), to prioritize
 ///     the beacons stored while the MPI was active.
 /// @param history_count Number of records to send (0 = none).
 /// @param sent_count_dest Set to the number of packets actually sent. Never NULL.
 /// @return Number of downlink failures (0 = all succeeded).
-static uint16_t downlink_history_beacons(uint16_t history_count, uint16_t *sent_count_dest) {
+static uint16_t downlink_history_beacons(uint16_t history_count, uint16_t mpi_history_count, uint16_t *sent_count_dest) {
     *sent_count_dest = 0;
 
     // Every file behind the cursor holds exactly BEACON_RING_RECORDS_PER_FILE records.
@@ -1920,8 +1928,8 @@ static uint16_t downlink_history_beacons(uint16_t history_count, uint16_t *sent_
 
         // Stored while the MPI was sensing: prioritize these, by extending the run (capped).
         if (packet.mpi_rx_mode_enum == MPI_RX_MODE_SENSING_MODE) {
-            const uint16_t extended_count = (available_count < BEACON_HISTORY_MPI_EXTENDED_MAX)
-                ? available_count : BEACON_HISTORY_MPI_EXTENDED_MAX;
+            const uint16_t extended_count = (available_count < mpi_history_count)
+                ? available_count : mpi_history_count;
             if (extended_count > n_to_downlink) {
                 n_to_downlink = extended_count; // Never shortens a longer history_count run.
             }
@@ -2025,14 +2033,19 @@ uint8_t blob_main(
     bool arg1_history_count_ok = true;
     int32_t history_count = 0;
     uint32_t mpi_interval_ms = BEACON_MPI_INTERVAL_MS_DEFAULT;
+    uint32_t mpi_history_count = BEACON_HISTORY_MPI_EXTENDED_DEFAULT;
     for (uint8_t arg_num = 1; pos < args_str_len; arg_num++) {
         char token[40];
         pos = parse_token(args_str, pos, args_str_len, token, sizeof(token));
 
         const char *key;
         uint32_t value;
-        if (parse_kwarg(token, &key, &value) && (strcmp(key, "mpi_interval_ms") == 0)) {
+        const bool is_kwarg = parse_kwarg(token, &key, &value);
+        if (is_kwarg && (strcmp(key, "mpi_interval_ms") == 0)) {
             mpi_interval_ms = value;
+        }
+        else if (is_kwarg && (strcmp(key, "mpi_history_count") == 0)) {
+            mpi_history_count = value;
         }
         else if ((arg_num == 1) && (token[0] != '\0')) {
             // Also catches a malformed kwarg here (parse_kwarg() cut it at the '=').
@@ -2072,6 +2085,11 @@ uint8_t blob_main(
     // Leave the telecommand task time for everything else (each run takes a while to fill the beacon).
     if (mpi_interval_ms < BEACON_MPI_INTERVAL_MS_MIN) {
         mpi_interval_ms = BEACON_MPI_INTERVAL_MS_MIN;
+    }
+
+    // Same reason as the history_count cap.
+    if (mpi_history_count > BEACON_HISTORY_MPI_EXTENDED_MAX) {
+        mpi_history_count = BEACON_HISTORY_MPI_EXTENDED_MAX;
     }
 
     // True cold-start: first ever run, or a power cycle that cleared SRAM. Nothing in the state
@@ -2185,7 +2203,7 @@ uint8_t blob_main(
     uint16_t history_sent_count = 0;
     uint16_t history_fail_count = 0;
     if (LFS_is_lfs_mounted && !skip_history_for_mpi) {
-        history_fail_count = downlink_history_beacons((uint16_t)history_count, &history_sent_count);
+        history_fail_count = downlink_history_beacons((uint16_t)history_count, (uint16_t)mpi_history_count, &history_sent_count);
     }
 
     // Ring summary, appended to every response below.
