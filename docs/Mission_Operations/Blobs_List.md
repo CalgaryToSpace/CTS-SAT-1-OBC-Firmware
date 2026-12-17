@@ -28,7 +28,7 @@ The following is the list of blobs which are ready-to-use on FrontierSat.
 - [`blobs/enable_ax100_uart_fifo_v1.blob`](#blobsenable_ax100_uart_fifo_v1blob)
 - [`blobs/analyze_mpi_data_v{1,2}.blob`](#blobsanalyze_mpi_data_v12blob)
 - [`blobs/adcs_tweak_config_v1.blob`](#blobsadcs_tweak_config_v1blob)
-- [`blobs/camera_capture_v2.blob`](#blobscamera_capture_v2blob)
+- [`blobs/camera_capture_v3.blob`](#blobscamera_capture_v3blob)
 
 ## `blobs/hello_world_v1.blob`
 
@@ -921,7 +921,7 @@ The response is tightly-packed JSON, like:
 ```
 
 
-## `blobs/camera_capture_v2.blob`
+## `blobs/camera_capture_v3.blob`
 
 This is a blob (executable) that replaces the "CTS1+camera_capture" telecommand ("v1").
 
@@ -940,11 +940,11 @@ of complex (large) images end early. Since we're upgrading it anyway, there are 
 2. Metadata (timestamp, ADCS attitude) is written to the `.img` file as text and to the `.jpg` file as EXIF metadata.
 
 ### Usage Example
-After uplinking the blob as "blobs/camera_capture_v2.blob", run:
+After uplinking the blob as "blobs/camera_capture_v3.blob", run:
 
 ```
 CTS1+camera_setup()!
-CTS1+exec_blob_from_fs(blobs/camera_capture_v2.blob,0,camera/2026-11/2026-11-17_023451.img;d)!
+CTS1+exec_blob_from_fs(blobs/camera_capture_v3.blob,0,camera/2026-11/2026-11-17_023451.img;d)!
 ```
 
 This will produce the following files:

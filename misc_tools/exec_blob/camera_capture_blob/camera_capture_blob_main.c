@@ -11,9 +11,9 @@
 // - lighting_mode: single char: d (daylight), m (medium), n (night), s (solar sail contrast)
 //
 // Usage Example:
-// After uplinking the blob as "blobs/camera_capture_v2.blob", run:
+// After uplinking the blob as "blobs/camera_capture_v3.blob", run:
 // CTS1+camera_setup()!
-// CTS1+exec_blob_from_fs(blobs/camera_capture_v2.blob,0,camera/2026-11/2026-11-17_023451.img;d)!
+// CTS1+exec_blob_from_fs(blobs/camera_capture_v3.blob,0,camera/2026-11/2026-11-17_023451.img;d)!
 //
 // Notes:
 // 1. Run `CTS1+camera_setup()!` before each capture (same as v1). This blob turns the camera's EPS
@@ -27,7 +27,7 @@
 // #########################################
 //
 // Response Format (JSON):
-// {"action":"camera_capture_v2","result":"OK","img":"<path>","jpg":"<path>","meta":{<same as .img header>},
+// {"action":"camera_capture_v3","result":"OK","img":"<path>","jpg":"<path>","meta":{<same as .img header>},
 //  "capture":{"end_reason":"idle","rx_bytes":N,"written":N,"write_errs":N,"close_err":N,
 //    "first_data_ms":N,"duration_ms":N,"dma_restarts":N},
 //  "jpg_result":{"err":0,"bytes":N,"sentences":N,"first":N,"last":N,"total_field":N,"gaps":N,
@@ -38,7 +38,7 @@
 //   is complete, so it can still be downlinked.
 //
 // Header Format (first line of the .img file):
-// START_CAM:{"blob":"camera_capture_v2","lighting":"d","epoch_ms":N,"sync_src":"G",
+// START_CAM:{"blob":"camera_capture_v3","lighting":"d","epoch_ms":N,"sync_src":"G",
 //  "sec_since_sync":N|null,"adcs":{"ok":true,"ctrl_mode":N,"est_mode":N,"rpy_deg":[F,F,F],
 //  "target":{"lon_deg":F,"lat_deg":F,"alt_m":F}}}
 // - "epoch_ms" and "sec_since_sync" are read right before the header is written, just
@@ -48,7 +48,7 @@
 // - If only the attitude/target query fails: "att_err":N / "target":{"err":N}.
 //
 // EXIF Metadata (APP1 segment in the .jpg, inserted right after the SOI marker):
-// - Make: "CalgaryToSpace", Model: "FrontierSat (CTS-SAT-1)", Software: "camera_capture_v2"
+// - Make: "CalgaryToSpace", Model: "FrontierSat (CTS-SAT-1)", Software: "camera_capture_v3"
 // - DateTime and DateTimeOriginal: the capture time (UTC, from "epoch_ms"), with
 //   OffsetTimeOriginal "+00:00". The full-ms time is in the description's "epoch_ms".
 // - ImageDescription: the full metadata JSON (same as the .img header).
@@ -77,7 +77,7 @@
 // The final sentence starts with "@FACE" and holds camera telemetry (not JPEG data).
 //
 // Errors before the capture starts (e.g., bad args, LFS not mounted) respond with only
-// "camera_capture_v2 error: <ERROR_NAME>" (see CAM_capture_blob_error_enum_t). Once the capture has
+// "camera_capture_v3 error: <ERROR_NAME>" (see CAM_capture_blob_error_enum_t). Once the capture has
 // run, the full JSON response is always sent, with the error name in "result".
 
 #include <stdint.h>
@@ -93,7 +93,7 @@
 #define JPG_PATH_BUF_LEN (LFS_MAX_PATH_LENGTH + 4) // Room to append ".jpg".
 
 static const char ARG_DELIM = ';';
-static const char *BLOB_NAME = "camera_capture_v2";
+static const char *BLOB_NAME = "camera_capture_v3";
 
 #define FIRST_DATA_TIMEOUT_MS 10000
 #define IDLE_TIMEOUT_MS 2000
