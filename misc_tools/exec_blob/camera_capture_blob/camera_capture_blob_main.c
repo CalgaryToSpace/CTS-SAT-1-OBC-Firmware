@@ -16,6 +16,8 @@
 //     camera_setup is scheduled to run before the next one (it powers the camera on itself); else off.
 //   - "on": always leave it on. "off": always turn it off.
 //   On errors before/while triggering the capture, the camera is always turned off.
+// - keep_img (default "false"): "true" keeps the raw .img file. "false" deletes it after a fully
+//   successful run ("result":"OK" and no bad lines). On any problem, the .img is kept regardless.
 //
 // Usage Example:
 // After uplinking the blob as "blobs/camera_capture_v3.blob", run:
@@ -36,7 +38,8 @@
 //
 // Response Format (JSON):
 // {"action":"camera_capture_v3","result":"OK","img":"<path>","jpg":"<path>","cam_setup":"ran"|"skipped",
-//  "power_after":"auto"|"on"|"off","capture_pending":true|false,"setup_first":true|false,"cam_left_on":true|false,"meta":{<same as .img header>},
+//  "power_after":"auto"|"on"|"off","capture_pending":true|false,"setup_first":true|false,"cam_left_on":true|false,
+//  "img_deleted":true|false,"meta":{<same as .img header>},
 //  "capture":{"end_reason":"idle","rx_bytes":N,"written":N,"write_errs":N,"close_err":N,
 //    "first_data_ms":N,"duration_ms":N,"dma_restarts":N},
 //  "jpg_result":{"err":0,"bytes":N,"sentences":N,"first":N,"last":N,"total_field":N,"gaps":N,
@@ -230,6 +233,7 @@ typedef enum {
     BLOB_ERR_INVALID_LIGHTING_MODE = 136, // The lighting mode arg isn't one of d,m,n,s.
     BLOB_ERR_INVALID_KWARG = 137, // A kwarg was unknown or malformed (no '=').
     BLOB_ERR_INVALID_POWER_AFTER = 138, // The power_after kwarg isn't one of auto,on,off.
+    BLOB_ERR_INVALID_KEEP_IMG = 139, // The keep_img kwarg isn't one of true,false.
 } CAM_capture_blob_error_enum_t;
 
 /// @brief Convert a CAM_capture_blob_error_enum_t into a short human-readable name, for use in
@@ -252,6 +256,7 @@ static const char *camera_capture_blob_error_to_str(CAM_capture_blob_error_enum_
         case BLOB_ERR_INVALID_LIGHTING_MODE: return "INVALID_LIGHTING_MODE";
         case BLOB_ERR_INVALID_KWARG: return "INVALID_KWARG";
         case BLOB_ERR_INVALID_POWER_AFTER: return "INVALID_POWER_AFTER";
+        case BLOB_ERR_INVALID_KEEP_IMG: return "INVALID_KEEP_IMG";
     }
     return "UNKNOWN_ERROR";
 }
@@ -1090,7 +1095,7 @@ static uint8_t ensure_camera_setup(bool *ran_out) {
 ///     touching the response (blob_main() fills it in). Once the capture has run, the full JSON
 ///     response is always filled (with the error name in "result").
 static CAM_capture_blob_error_enum_t capture_and_convert(
-    const char *img_path, char lighting_mode, CAM_power_after_enum_t power_after,
+    const char *img_path, char lighting_mode, CAM_power_after_enum_t power_after, bool keep_img,
     char *response_buf, uint16_t response_buf_len
 ) {
     char jpg_path[JPG_PATH_BUF_LEN];
@@ -1204,15 +1209,23 @@ static CAM_capture_blob_error_enum_t capture_and_convert(
         result = BLOB_ERR_JPG_CONVERT_TIMEOUT;
     }
 
+    // Only delete the .img when the .jpg is known-good: on any problem, the raw data may be needed.
+    bool img_deleted = false;
+    if (!keep_img && result == BLOB_ERR_OK && c.bad_lines == 0) {
+        img_deleted = (lfs_remove(&LFS_filesystem, img_path) >= 0);
+    }
+
     // Response (full JSON, even on failure here, as the capture details help diagnose it).
     response_writer_t w = { .buf = response_buf, .size = response_buf_len, .pos = 0 };
     response_append(
         &w, "{\"action\":\"%s\",\"result\":\"%s\",\"img\":\"%s\",\"jpg\":\"%s\",\"cam_setup\":\"%s\","
-        "\"power_after\":\"%s\",\"capture_pending\":%s,\"setup_first\":%s,\"cam_left_on\":%s",
+        "\"power_after\":\"%s\",\"capture_pending\":%s,\"setup_first\":%s,\"cam_left_on\":%s,"
+        "\"img_deleted\":%s",
         BLOB_NAME, camera_capture_blob_error_to_str(result), img_path, jpg_path,
         cam_setup_ran ? "ran" : "skipped",
         power_after_to_str(power_after), capture_pending ? "true" : "false",
-        setup_first ? "true" : "false", cam_left_on ? "true" : "false"
+        setup_first ? "true" : "false", cam_left_on ? "true" : "false",
+        img_deleted ? "true" : "false"
     );
 
     response_append(&w, ",\"meta\":%s", &header_buf[meta_start]);
@@ -1271,6 +1284,7 @@ uint8_t blob_main(
 
     // Remaining tokens are kwargs (key=value).
     CAM_power_after_enum_t power_after = POWER_AFTER_AUTO;
+    bool keep_img = false;
     while (pos < args_str_len) {
         char kwarg_token[32];
         pos = parse_token(args_str, pos, args_str_len, kwarg_token, sizeof(kwarg_token));
@@ -1289,6 +1303,11 @@ uint8_t blob_main(
                 return error_response(response_buf, response_buf_len, BLOB_ERR_INVALID_POWER_AFTER);
             }
         }
+        else if (strcmp(kwarg_token, "keep_img") == 0) {
+            if (strcmp(value, "true") == 0) keep_img = true;
+            else if (strcmp(value, "false") == 0) keep_img = false;
+            else return error_response(response_buf, response_buf_len, BLOB_ERR_INVALID_KEEP_IMG);
+        }
         else {
             return error_response(response_buf, response_buf_len, BLOB_ERR_INVALID_KWARG);
         }
@@ -1296,7 +1315,7 @@ uint8_t blob_main(
 
     response_buf[0] = '\0';
     const CAM_capture_blob_error_enum_t err = capture_and_convert(
-        arg0_img_path, lighting_mode, power_after, response_buf, response_buf_len
+        arg0_img_path, lighting_mode, power_after, keep_img, response_buf, response_buf_len
     );
     // Failures before the capture runs leave the response empty (see capture_and_convert()).
     if (err != BLOB_ERR_OK && response_buf[0] == '\0') {

@@ -940,10 +940,12 @@ of complex (large) images end early. Since we're upgrading it anyway, there are 
      camera_setup is scheduled to run before the next one (it powers the camera on itself); else off.
    - "on": always leave it on. "off": always turn it off.
    On errors before/while triggering the capture, the camera is always turned off.
+ - keep_img (default "false"): "true" keeps the raw .img file. "false" deletes it after a fully
+   successful run ("result":"OK" and no bad lines). On any problem, the .img is kept regardless.
 ```
 
 ### New Features
-1. The `.img` file is converted to a `.jpg` file (saved alongside the original).
+1. The `.img` file is converted to a `.jpg` file (saved alongside the original, which is then deleted unless `keep_img=true`).
 2. Metadata (timestamp, ADCS attitude, Coarse Sun Sensor values) is written to the `.img` file as text and to the `.jpg` file as EXIF metadata.
 
 ### Usage Example
@@ -953,9 +955,9 @@ After uplinking the blob as "blobs/camera_capture_v3.blob", run:
 CTS1+exec_blob_from_fs(blobs/camera_capture_v3.blob,0,camera/2026-11/2026-11-17_023451.img;d)!
 ```
 
-This will produce the following files:
-- `camera/2026-11/2026-11-17_023451.img`
-- `camera/2026-11/2026-11-17_023451.jpg`
+This will produce `camera/2026-11/2026-11-17_023451.jpg`. The raw
+`camera/2026-11/2026-11-17_023451.img` is deleted on success, unless `;keep_img=true` is added
+(it's always kept if anything went wrong; see `"img_deleted"` in the response).
 
 ### Notes
  1. `CTS1+camera_setup()!` is optional. If the camera is not setup yet, this blob runs the camera
@@ -982,3 +984,4 @@ This will produce the following files:
     * Change: Target longitude/latitude in the header have 5 decimal places (was 6).
     * Feature: Runs the camera setup (power-on + baud rate change, then an 8 s wait) if the camera's EPS channel is off, so `CTS1+camera_setup()!` is no longer needed first.
     * Feature: Optional `power_after` kwarg (`power_after=auto|on|off`). By default (`auto`), the camera is left on if more captures are pending in the agenda, saving the setup and 8 s wait on the next capture.
+    * Change: The `.img` is deleted after a fully successful run (saves space). Add `keep_img=true` to keep it.
