@@ -1002,18 +1002,28 @@ static void camera_power_off(void) {
 ///     `exec_blob_from_fs` of any camera_capture blob (any version). This run is "executing", so
 ///     it isn't counted. Stops at the first match.
 static bool has_pending_capture(void) {
+    // Look up the telecommand indices once, so the agenda loop only compares integers.
+    // -1 (not found) never matches a uint8_t tcmd_idx.
+    int16_t camera_capture_tcmd_idx = -1;
+    int16_t exec_blob_tcmd_idx = -1;
+    for (int16_t d = 0; d < TCMD_NUM_TELECOMMANDS; d++) {
+        const char *name = TCMD_telecommand_definitions[d].tcmd_name;
+        if (strcmp(name, "camera_capture") == 0) {
+            camera_capture_tcmd_idx = d;
+        }
+        else if (strcmp(name, "exec_blob_from_fs") == 0) {
+            exec_blob_tcmd_idx = d;
+        }
+    }
+
     for (uint16_t i = 0; i < TCMD_AGENDA_SIZE; i++) {
         if (TCMD_agenda_is_valid[i] != TCMD_AGENDA_ENTRY_VALID_AND_PENDING) {
             continue;
         }
         const TCMD_parsed_tcmd_to_execute_t *t = &TCMD_agenda[i];
-        if (t->tcmd_idx >= TCMD_NUM_TELECOMMANDS) {
-            continue;
-        }
-        const char *name = TCMD_telecommand_definitions[t->tcmd_idx].tcmd_name;
         if (
-            strcmp(name, "camera_capture") == 0
-            || (strcmp(name, "exec_blob_from_fs") == 0 && strstr(t->args_str_no_parens, "camera_capture"))
+            t->tcmd_idx == camera_capture_tcmd_idx
+            || (t->tcmd_idx == exec_blob_tcmd_idx && strstr(t->args_str_no_parens, "camera_capture"))
         ) {
             return true;
         }
