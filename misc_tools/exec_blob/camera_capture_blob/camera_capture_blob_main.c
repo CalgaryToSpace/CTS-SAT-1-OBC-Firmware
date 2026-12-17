@@ -375,7 +375,7 @@ static void append_adcs_json(response_writer_t *w) {
         }
         else {
             response_append(
-                w, ",\"target\":{\"lon_deg\":%.6f,\"lat_deg\":%.6f,\"alt_m\":%.1f}",
+                w, ",\"target\":{\"lon_deg\":%.5f,\"lat_deg\":%.5f,\"alt_m\":%.1f}",
                 (double)target.longitude_degrees, (double)target.latitude_degrees,
                 (double)target.altitude_meters
             );
