@@ -19,13 +19,15 @@
 // Supported kwargs:
 // - mpi_interval_ms: Repeat interval while the MPI is in active (sensing) mode (default 1500,
 //   clamped to a minimum of 1000). Only used if shorter than repeat_interval_ms. See note 13.
+// - mpi_history_count: Length a history run is extended to once it reaches a beacon stored while
+//   the MPI was sensing (default 30, clamped to a maximum of 50). See note 14.
 //
 // Usage Example:
-// After uplinking the blob as "blobs/extended_beacon_v6.blob", run:
-// CTS1+exec_blob_from_fs(blobs/extended_beacon_v6.blob,0,9000;5)!
+// After uplinking the blob as "blobs/extended_beacon_v7.blob", run:
+// CTS1+exec_blob_from_fs(blobs/extended_beacon_v7.blob,0,9000;5)!
 // With a 9 second interval, ~8h of beacons are kept in the ring buffer.
 // To store beacons every 2 seconds (instead of the default 1.5 s) while the MPI is sensing:
-// CTS1+exec_blob_from_fs(blobs/extended_beacon_v6.blob,0,9000;5;mpi_interval_ms=2000)!
+// CTS1+exec_blob_from_fs(blobs/extended_beacon_v7.blob,0,9000;5;mpi_interval_ms=2000)!
 //
 // Notes:
 //  1. Always use "0" as the second argument (i.e., always run with malloc).
@@ -44,7 +46,7 @@
 //      settings immediately, first `CTS1+agenda_delete_by_name(exec_blob_from_fs)`.
 //  5. To stop the recurring rescheduling of this blob after starting it, you can use reboot, or
 //      use `CTS1+agenda_delete_by_name(exec_blob_from_fs)`, or `CTS1+agenda_delete_all()`, or
-//      schedule a `CTS1+exec_blob_from_fs(blobs/extended_beacon_v6.blob,0,0)!` (run-once mode,
+//      schedule a `CTS1+exec_blob_from_fs(blobs/extended_beacon_v7.blob,0,0)!` (run-once mode,
 //      which doesn't reschedule) for when you want the chain to end.
 //  6. The beacon is always sent first. Storage and history downlink problems (e.g., filesystem
 //      not mounted) never prevent the live beacon from being sent, nor the blob from rescheduling.
@@ -52,8 +54,9 @@
 //      historical beacons are downlinked that run.
 //  8. Nothing historical is downlinked until the first ring file fills (BEACON_RING_RECORDS_PER_FILE
 //      beacons), because the file being written is never downlinked.
-//  9. Historical beacons are sent with the same packet type, but with version string " S6\0"
-//      (instead of " X6\0"). (v5 used " S5\0" and " X5\0".)
+//  9. Historical beacons are sent with the same packet type, but with version string " S7\0"
+//      (instead of " X7\0"). (v6 used " S6\0" and " X6\0"; v5 used " S5\0" and " X5\0".)
+//      v7 keeps (and downlinks) the ring stored by v6, re-tagging those records as " S6\0".
 // 10. (v5+) Beacons are stored in LittleFS under `beacon_ring/`, as a ring of `BEACON_RING_FILE_COUNT` = 20 files
 //     (`beacon_ring/r0.bin` .. `beacon_ring/r19.bin`), each holding `BEACON_RING_RECORDS_PER_FILE` = 180
 //     fixed-size records (one raw 198-byte beacon each). When the current file fills, the blob advances to
@@ -75,8 +78,12 @@
 //     <repeat_interval_ms> (to keep the radio quiet for the MPI, and leave room for uplinks).
 //     Note: the ring holds 3600 beacons, so at 1.5 s it only spans 90 minutes of MPI operation.
 // 14. (v6+) If a history run reaches a stored beacon with `mpi_rx_mode_enum` = sensing, the run is
-//     extended to 50 beacons total (or the end of that ring file, if sooner), even past history_count.
+//     extended to `mpi_history_count` beacons total (default 30; v6 always used 50), or the end of that
+//     ring file if sooner, even past history_count.
 //     This prioritizes downlinking the beacons stored while the MPI was active.
+// 15. (v7+) Each run starts by checking I2C1 (stack bus: EPS, ADCS, etc.) for a stuck peripheral, and if
+//     stuck, resets the STM32's I2C1 peripheral (same as `recover_i2c_v1`'s peripheral reset; no
+//     bus-clear bit-banging). Repairs are counted in `i2c1_repairs` in the response, and logged.
 //
 // ------ Implementation Notes ----------------
 //
@@ -114,7 +121,8 @@
 // without a reboot). Each resets the write cursor to r0.bin record 0 and zeroes the counters, so
 // the ring refills from scratch, and the old files are excluded from downlink. In none of the
 // four is the handle trusted, so it's dropped without being closed, and its uncommitted records
-// are simply lost. Each then tries to recover the cursor from the filesystem (see Recovery above). Unlike the GNSS ring blob, an unmounted filesystem doesn't stop this blob: the
+// are simply lost. Each then tries to recover the cursor from the filesystem (see Recovery above).
+// Unlike the GNSS ring blob, an unmounted filesystem doesn't stop this blob: the
 // live beacon is still sent, and the blob still reschedules itself.
 //
 // On (re)opening a part-full file (e.g., after a run-once exit closed it), we seek to the
@@ -145,6 +153,11 @@
 #include "comms_drivers/ax100_tx.h"
 #include "comms_drivers/comms_tx.h"
 
+// I2C1 recovery (hi2c1, I2C1 pins, HAL_I2C_Init, RCC reset macros).
+#define USE_HAL_DRIVER 1
+#define STM32L4R5xx 1
+#include "main.h"
+
 // Beacon v2 contents (includes).
 #include "obc_systems/adc_vbat_monitor.h"
 #include "adcs_drivers/adcs_types.h"
@@ -170,7 +183,7 @@ static const uint32_t LOG_SINK_ALL = (1 << 4) - 1;
 
 static const char ARG_DELIM = ';';
 static const char KWARG_DELIM = '=';
-static const char BLOB_NAME[] = "extended_beacon_blob_v6";
+static const char BLOB_NAME[] = "extended_beacon_blob_v7";
 static const char BLOB_FAMILY_PREFIX[] = "extended_beacon_v"; // Matches all versions' file names, for self-rescheduling handoff.
 
 // Global variables defined in the firmware ELF (CTS-SAT-1_FW_rc3.elf).
@@ -408,14 +421,17 @@ typedef struct {
     // replace, so end_message and all the fields after it keep their v2-v4 offsets.
     uint8_t reserved_v5[7];
 
+    // TODO: Add boot_count (based on the boot log jsonl file)
+    // TODO: Add counter of the I2C resets
+
     // End v5+ fields.
 
     // "END\0" on basic packets.
     // " X2\0" on extended packets (v2).
     // " X3\0" on extended packets (v3).
     // " X4\0" on extended packets (v4).
-    // " X6\0" on extended packets (v6; " X5\0" in v5).
-    // " S6\0" on ring-stored extended packets (v6; " S5\0" in v5), when downlinked as history.
+    // " X7\0" on extended packets (v7; " X6\0" in v6; " X5\0" in v5).
+    // " S7\0" on ring-stored extended packets (v7; " S6\0" in v6; " S5\0" in v5), when downlinked as history.
     char end_message[4];
 
     // ====== END OF BASIC BEACON PACKET (DUPLICATED) ========
@@ -553,7 +569,8 @@ _Static_assert(
 #define BEACON_RING_PATH_MAX_LEN 32 // Enough for "beacon_ring/r<n>.bin".
 #define BEACON_RING_CURSOR_PATH BEACON_RING_DIR "/cursor.bin"
 #define BEACON_HISTORY_COUNT_MAX 50
-#define BEACON_HISTORY_MPI_EXTENDED_MAX 50 // A run reaching an MPI-sensing beacon is extended to this many (note 14).
+#define BEACON_HISTORY_MPI_EXTENDED_DEFAULT 30 // Default mpi_history_count kwarg (note 14).
+#define BEACON_HISTORY_MPI_EXTENDED_MAX 50 // mpi_history_count kwarg is clamped to at most this.
 #define BEACON_MPI_INTERVAL_MS_DEFAULT 1500 // Default mpi_interval_ms kwarg.
 #define BEACON_MPI_INTERVAL_MS_MIN 1000 // mpi_interval_ms kwarg is clamped to at least this. // Max historical beacons downlinked per run (history_count arg is clamped).
 
@@ -581,8 +598,8 @@ _Static_assert(sizeof(BEACON_ring_cursor_file_t) == 12, "BEACON_ring_cursor_file
 extern uint8_t beacon_ring_state_base[];
 
 #define BEACON_RING_STATE_REGION_LEN 0x100u // Must match BEACON_RING's LENGTH in ../blobs_persistent_sram_regions.ld.
-// Bumped whenever the layout changes (last: last_live_tx_uptime_ms), so older state is treated as cold.
-#define BEACON_RING_STATE_MAGIC 0xBEAC0107u
+// Bumped whenever the layout changes (last: i2c1_repair_count), so older state is treated as cold.
+#define BEACON_RING_STATE_MAGIC 0xBEAC0108u
 
 // NOT packed, deliberately: it holds a live lfs_file_t that littlefs accesses through an ordinary
 // (alignment-assuming) pointer. Same as GNSS_ring_state_t.
@@ -598,6 +615,8 @@ typedef struct {
 
     uint32_t stored_record_count; // Total records written to LittleFS, since cold-init.
     uint32_t store_failure_count; // Failed attempts to store a record, since cold-init.
+    uint32_t tx_failure_count; // Failed AX100 transmissions, since cold-init.
+    uint32_t i2c1_repair_count; // I2C1 peripheral resets done at the start of a run, since cold-init.
 
     // Heap allocation holding BEACON_REBOOT_CANARY_MAGIC, used to spot reboots that left this SRAM
     // block intact. NULL until the first allocation. See detect_reboot_via_heap_canary().
@@ -1122,6 +1141,36 @@ static uint8_t count_distinct_pending_tcmds() {
     return (uint8_t)distinct_count;
 }
 
+/// @brief (v7+) If I2C1 looks stuck, reset the STM32's I2C1 peripheral (RCC reset + HAL_I2C_Init).
+/// @details Same stuck check and peripheral reset as `recover_i2c_v1` (ENSURE_RECOVERED, minus the
+///     bit-banged bus clear). No transfer is ever legitimately in progress here (blobs run inside a
+///     telecommand, cooperative scheduling), so an idle bus has BUSY clear, a READY unlocked handle,
+///     and both lines high. HAL_I2C_DeInit isn't in the flight firmware, hence the RCC reset.
+/// @return true if a reset was done.
+static bool ensure_i2c1_recovered() {
+    const uint8_t scl = (PIN_STACK_I2C1_SCL_GPIO_Port->IDR & PIN_STACK_I2C1_SCL_Pin) ? 1 : 0;
+    const uint8_t sda = (PIN_STACK_I2C1_SDA_GPIO_Port->IDR & PIN_STACK_I2C1_SDA_Pin) ? 1 : 0;
+    const bool busy = __HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BUSY) != RESET;
+    if (!busy && (hi2c1.State == HAL_I2C_STATE_READY) && (hi2c1.Lock == HAL_UNLOCKED) && scl && sda) {
+        return false;
+    }
+
+    const uint32_t isr_before = hi2c1.Instance->ISR;
+    const uint8_t state_before = hi2c1.State;
+    __HAL_RCC_I2C1_FORCE_RESET();
+    __HAL_RCC_I2C1_RELEASE_RESET();
+    hi2c1.State = HAL_I2C_STATE_RESET; // Makes HAL_I2C_Init re-run MspInit and unlock the handle.
+    const HAL_StatusTypeDef init_status = HAL_I2C_Init(&hi2c1);
+
+    blob_log(
+        (init_status == HAL_OK) ? LOG_SEVERITY_WARNING : LOG_SEVERITY_ERROR,
+        "I2C1 reset: before ISR=0x%08lX state=0x%02X scl=%u sda=%u; init=%d, after ISR=0x%08lX, success=%s",
+        isr_before, state_before, scl, sda, init_status, hi2c1.Instance->ISR,
+        (init_status == HAL_OK) ? "true" : "false"
+    );
+    return true;
+}
+
 
 /// @brief Map a negative BLOB_reschedule_self_unless_upcoming() result to this blob's error enum.
 static BLOB_ext_beacon_error_enum_t reschedule_err_to_blob_err(int8_t reschedule_result) {
@@ -1358,7 +1407,7 @@ static void COMMS_fill_beacon_extended_packet_v5plus(
     beacon_packet->gnss_rx_mode_enum = GNSS_current_rx_mode;
 
     // Note: v5+ has no friendly message (its slot holds the v5+ fields instead).
-    memcpy(beacon_packet->end_message, " X6", 4); // Extended beacon packet version.
+    memcpy(beacon_packet->end_message, " X7", 4); // Extended beacon packet version.
 
     // Set the extended beacon packet fields.
 
@@ -1698,12 +1747,16 @@ static BLOB_ext_beacon_error_enum_t store_beacon_to_ring(const COMMS_beacon_exte
 
 // MARK: Ring Recovery
 
-/// @brief Does a record read back from the ring look like a beacon this version stored?
+/// @brief Does a record read back from the ring look like a beacon this version (or v6) stored?
+/// @note v6 records are accepted: same packet format, so the ring survives the v6->v7 upgrade.
 static bool ring_record_looks_valid(const COMMS_beacon_extended_packet_v5plus_t *record) {
     return (
         (record->packet_type == COMMS_PACKET_TYPE_BEACON_EXTENDED_V5PLUS)
         && (memcmp(record->satellite_name, "CTS1", 4) == 0)
-        && (memcmp(record->end_message, " X6", 4) == 0)
+        && (
+            (memcmp(record->end_message, " X7", 4) == 0)
+            || (memcmp(record->end_message, " X6", 4) == 0)
+        )
     );
 }
 
@@ -1801,17 +1854,17 @@ static bool ring_recover_from_fs() {
 ///     the cursor without erasing the disk) are excluded by counting only the files behind the
 ///     cursor until the ring has wrapped.
 ///
-///     Records are stored exactly as generated (" X6\0"). Each is sent as-is, except that its
-///     end_message is replaced with " S6\0" after reading it back, so the ground can tell it apart
+///     Records are stored exactly as generated (" X7\0", or " X6\0" from v6). Each is sent as-is, except
+///     that its end_message's 'X' is replaced with 'S' (" S7\0" / " S6\0") after reading it back, so the ground can tell it apart
 ///     from a live beacon.
 ///
 ///     If any record sent has mpi_rx_mode_enum = sensing, the run is extended to
-///     BEACON_HISTORY_MPI_EXTENDED_MAX records (or the end of the file, if sooner), to prioritize
+///     `mpi_history_count` records (or the end of the file, if sooner), to prioritize
 ///     the beacons stored while the MPI was active.
 /// @param history_count Number of records to send (0 = none).
 /// @param sent_count_dest Set to the number of packets actually sent. Never NULL.
 /// @return Number of downlink failures (0 = all succeeded).
-static uint16_t downlink_history_beacons(uint16_t history_count, uint16_t *sent_count_dest) {
+static uint16_t downlink_history_beacons(uint16_t history_count, uint16_t mpi_history_count, uint16_t *sent_count_dest) {
     *sent_count_dest = 0;
 
     // Every file behind the cursor holds exactly BEACON_RING_RECORDS_PER_FILE records.
@@ -1875,15 +1928,15 @@ static uint16_t downlink_history_beacons(uint16_t history_count, uint16_t *sent_
 
         // Stored while the MPI was sensing: prioritize these, by extending the run (capped).
         if (packet.mpi_rx_mode_enum == MPI_RX_MODE_SENSING_MODE) {
-            const uint16_t extended_count = (available_count < BEACON_HISTORY_MPI_EXTENDED_MAX)
-                ? available_count : BEACON_HISTORY_MPI_EXTENDED_MAX;
+            const uint16_t extended_count = (available_count < mpi_history_count)
+                ? available_count : mpi_history_count;
             if (extended_count > n_to_downlink) {
                 n_to_downlink = extended_count; // Never shortens a longer history_count run.
             }
         }
 
         // Stored as generated; mark it as a ring-stored (historical) beacon only now.
-        memcpy(packet.end_message, " S6", 4);
+        packet.end_message[1] = 'S'; // Keeps the version digit of whichever version stored it.
 
         const uint8_t tx_status = AX100_downlink_bytes((uint8_t *)&packet, sizeof(packet));
         if (tx_status != 0) {
@@ -1938,6 +1991,7 @@ static void reset_eps_if_no_recent_uplink() {
     blob_log(LOG_SEVERITY_ERROR, "EPS_CMD_system_reset() -> %d; continuing", eps_result);
 }
 
+// MARK: blob_main()
 
 __attribute__((used, section(".text.entry")))
 uint8_t blob_main(
@@ -1951,6 +2005,9 @@ uint8_t blob_main(
         BLOB_NAME,
         args_str
     );
+
+    // First, before anything touches I2C1. Counted below, once g_state is known-good.
+    const bool i2c1_repaired = ensure_i2c1_recovered();
 
     const uint16_t args_str_len = strlen(args_str);
     uint16_t pos = 0;
@@ -1976,14 +2033,19 @@ uint8_t blob_main(
     bool arg1_history_count_ok = true;
     int32_t history_count = 0;
     uint32_t mpi_interval_ms = BEACON_MPI_INTERVAL_MS_DEFAULT;
+    uint32_t mpi_history_count = BEACON_HISTORY_MPI_EXTENDED_DEFAULT;
     for (uint8_t arg_num = 1; pos < args_str_len; arg_num++) {
         char token[40];
         pos = parse_token(args_str, pos, args_str_len, token, sizeof(token));
 
         const char *key;
         uint32_t value;
-        if (parse_kwarg(token, &key, &value) && (strcmp(key, "mpi_interval_ms") == 0)) {
+        const bool is_kwarg = parse_kwarg(token, &key, &value);
+        if (is_kwarg && (strcmp(key, "mpi_interval_ms") == 0)) {
             mpi_interval_ms = value;
+        }
+        else if (is_kwarg && (strcmp(key, "mpi_history_count") == 0)) {
+            mpi_history_count = value;
         }
         else if ((arg_num == 1) && (token[0] != '\0')) {
             // Also catches a malformed kwarg here (parse_kwarg() cut it at the '=').
@@ -2025,6 +2087,11 @@ uint8_t blob_main(
         mpi_interval_ms = BEACON_MPI_INTERVAL_MS_MIN;
     }
 
+    // Same reason as the history_count cap.
+    if (mpi_history_count > BEACON_HISTORY_MPI_EXTENDED_MAX) {
+        mpi_history_count = BEACON_HISTORY_MPI_EXTENDED_MAX;
+    }
+
     // True cold-start: first ever run, or a power cycle that cleared SRAM. Nothing in the state
     // block can be trusted, including the open file handle and the canary pointer, so reset
     // without dereferencing either. The cursor is recovered from the filesystem later (before
@@ -2059,6 +2126,10 @@ uint8_t blob_main(
     if (g_state->open_file_is_valid && (!ring_open_file_is_live())) {
         blob_log(LOG_SEVERITY_WARNING, "stale ring file handle; resetting");
         reset_to_fresh_state(true);
+    }
+
+    if (i2c1_repaired) {
+        g_state->i2c1_repair_count++;
     }
 
     // Fill the beacon packet.
@@ -2116,16 +2187,14 @@ uint8_t blob_main(
     }
 
     if (tx_status != 0) {
-        ring_close_open_file(); // Not rescheduling; commit what we have.
-        snprintf(
-            response_buf, response_buf_len,
-            "%s error: %s (%d)%s%s", // %d = AX100_downlink_bytes() result. Likely will never see this error message.
-            BLOB_NAME,
+        g_state->tx_failure_count++;
+
+        blob_log(
+            LOG_SEVERITY_WARNING, "%s -> %d (%lu times)",
             ext_beacon_blob_error_to_str(BLOB_ERR_DOWNLINK_FAILED),
             tx_status,
-            "", ""
+            g_state->tx_failure_count
         );
-        return BLOB_ERR_DOWNLINK_FAILED;
     }
 
     // Downlink a random consecutive run of historical beacons, unless the MPI is actively
@@ -2134,19 +2203,21 @@ uint8_t blob_main(
     uint16_t history_sent_count = 0;
     uint16_t history_fail_count = 0;
     if (LFS_is_lfs_mounted && !skip_history_for_mpi) {
-        history_fail_count = downlink_history_beacons((uint16_t)history_count, &history_sent_count);
+        history_fail_count = downlink_history_beacons((uint16_t)history_count, (uint16_t)mpi_history_count, &history_sent_count);
     }
 
     // Ring summary, appended to every response below.
-    char ring_msg[110];
+    char ring_msg[140];
     snprintf(
         ring_msg, sizeof(ring_msg),
-        ", store=%s, cursor=r%d/%d%s, stored=%lu, store_fails=%lu, history_sent=%d/%d%s",
+        ", store=%s, cursor=r%d/%d%s, stored=%lu, store_fails=%lu, tx_fails=%lu, i2c1_repairs=%lu, history_sent=%d/%d%s",
         ext_beacon_blob_error_to_str(store_status),
         g_state->write_file_idx, g_state->write_record_idx,
         g_state->has_wrapped ? " (wrapped)" : "",
-        (unsigned long)g_state->stored_record_count,
-        (unsigned long)g_state->store_failure_count,
+        g_state->stored_record_count,
+        g_state->store_failure_count,
+        g_state->tx_failure_count,
+        g_state->i2c1_repair_count,
         history_sent_count, history_sent_count + history_fail_count,
         skip_history_for_mpi ? " (mpi_active)" : ""
     );
