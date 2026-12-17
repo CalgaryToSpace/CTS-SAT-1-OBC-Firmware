@@ -943,7 +943,6 @@ of complex (large) images end early. Since we're upgrading it anyway, there are 
 After uplinking the blob as "blobs/camera_capture_v3.blob", run:
 
 ```
-CTS1+camera_setup()!
 CTS1+exec_blob_from_fs(blobs/camera_capture_v3.blob,0,camera/2026-11/2026-11-17_023451.img;d)!
 ```
 
@@ -952,8 +951,8 @@ This will produce the following files:
 - `camera/2026-11/2026-11-17_023451.jpg`
 
 ### Notes
- 1. Run `CTS1+camera_setup()!` before each capture (same as v1). This blob turns the camera's EPS
-    channel off when it's done (also the same as v1).
+ 1. `CTS1+camera_setup()!` is optional. If the camera is not setup yet, this blob runs the camera
+    setup itself, then waits CAM_SETUP_WAIT_MS (8 seconds). If it's already setup, the setup procedure and delay are skipped.
  2. In the image capture example above, the `.jpg` file generated will have the filename
     `camera/2026-11/2026-11-17_023451.jpg`. The `.jpg` file is much smaller (about half the filesize),
     and is recommended for downlinking.
@@ -971,3 +970,4 @@ This will produce the following files:
     * Safety: The `.img` to `.jpg` conversion is capped at 60 seconds.
     * Feature: The header includes the raw Coarse Sun Sensor (CSS) values, keyed by face name.
     * Change: Target longitude/latitude in the header have 5 decimal places (was 6).
+    * Feature: Runs the camera setup (power-on + baud rate change, then an 8 s wait) if the camera's EPS channel is off, so `CTS1+camera_setup()!` is no longer needed first.

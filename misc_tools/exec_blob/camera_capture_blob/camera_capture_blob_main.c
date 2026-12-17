@@ -12,12 +12,11 @@
 //
 // Usage Example:
 // After uplinking the blob as "blobs/camera_capture_v3.blob", run:
-// CTS1+camera_setup()!
 // CTS1+exec_blob_from_fs(blobs/camera_capture_v3.blob,0,camera/2026-11/2026-11-17_023451.img;d)!
 //
 // Notes:
-// 1. Run `CTS1+camera_setup()!` before each capture (same as v1). This blob turns the camera's EPS
-//    channel off when it's done (also the same as v1).
+// 1. `CTS1+camera_setup()!` is optional. If the camera is not setup yet, this blob runs the camera
+//    setup itself, then waits CAM_SETUP_WAIT_MS (8 seconds). If it's already setup, the setup procedure and delay are skipped.
 // 2. In the image capture example above, the `.jpg` file generated will have the filename
 //    `camera/2026-11/2026-11-17_023451.jpg`. The `.jpg` file is much smaller (about half the filesize),
 //    and is recommended for downlinking.
@@ -27,7 +26,7 @@
 // #########################################
 //
 // Response Format (JSON):
-// {"action":"camera_capture_v3","result":"OK","img":"<path>","jpg":"<path>","meta":{<same as .img header>},
+// {"action":"camera_capture_v3","result":"OK","img":"<path>","jpg":"<path>","cam_setup":"ran"|"skipped","meta":{<same as .img header>},
 //  "capture":{"end_reason":"idle","rx_bytes":N,"written":N,"write_errs":N,"close_err":N,
 //    "first_data_ms":N,"duration_ms":N,"dma_restarts":N},
 //  "jpg_result":{"err":0,"bytes":N,"sentences":N,"first":N,"last":N,"total_field":N,"gaps":N,
@@ -106,6 +105,9 @@ static const char *BLOB_NAME = "camera_capture_v3";
 #define IDLE_TIMEOUT_MS 2000
 #define MAX_DURATION_MS 90000
 
+// Wait after running the camera setup (power-on + baud change), before the capture.
+#define CAM_SETUP_WAIT_MS 8000
+
 // Data "starts" once this many bytes have arrived (one sentence). Avoids a stray byte (e.g., noise
 // when the trigger is sent) switching from the first-data timeout to the much shorter idle timeout.
 #define FIRST_DATA_MIN_BYTES 67
@@ -180,6 +182,8 @@ extern int8_t LFS_ensure_mounted(void);
 extern uint8_t CAMERA_set_expecting_data(uint8_t new_enabled);
 extern int HAL_UART_Transmit(void *huart, const uint8_t *pData, uint16_t Size, uint32_t Timeout);
 extern uint8_t EPS_set_channel_enabled(EPS_CHANNEL_enum_t channel, uint8_t enabled);
+extern uint8_t EPS_CMD_get_pdu_housekeeping_data_eng(EPS_struct_pdu_housekeeping_data_eng_t *result_dest);
+extern uint8_t CAM_setup(void);
 extern void STM32_pet_watchdog(void);
 void HAL_Delay(uint32_t Delay);
 extern char TIME_sync_source_enum_to_letter_char(TIME_sync_source_enum_t source);
@@ -208,6 +212,7 @@ typedef enum {
     BLOB_ERR_NO_DATA = 26, // The camera sent no data before the first-data timeout.
     BLOB_ERR_JPG_CONVERT_FAILED = 27, // An LFS error during the .img to .jpg conversion.
     BLOB_ERR_JPG_CONVERT_TIMEOUT = 28, // Conversion exceeded CONVERT_MAX_DURATION_MS (.jpg is partial).
+    BLOB_ERR_CAM_SETUP_FAILED = 29, // CAM_setup() failed (camera powered off again).
     BLOB_ERR_MISSING_ARGS = 135, // The img file path arg is missing.
     BLOB_ERR_INVALID_LIGHTING_MODE = 136, // The lighting mode arg isn't one of d,m,n,s.
     BLOB_ERR_TOO_MANY_ARGS = 137, // There are args after the lighting mode.
@@ -228,6 +233,7 @@ static const char *camera_capture_blob_error_to_str(CAM_capture_blob_error_enum_
         case BLOB_ERR_NO_DATA: return "NO_DATA";
         case BLOB_ERR_JPG_CONVERT_FAILED: return "JPG_CONVERT_FAILED";
         case BLOB_ERR_JPG_CONVERT_TIMEOUT: return "JPG_CONVERT_TIMEOUT";
+        case BLOB_ERR_CAM_SETUP_FAILED: return "CAM_SETUP_FAILED";
         case BLOB_ERR_MISSING_ARGS: return "MISSING_ARGS";
         case BLOB_ERR_INVALID_LIGHTING_MODE: return "INVALID_LIGHTING_MODE";
         case BLOB_ERR_TOO_MANY_ARGS: return "TOO_MANY_ARGS";
@@ -954,6 +960,36 @@ static void camera_power_off(void) {
     EPS_set_channel_enabled(EPS_CHANNEL_3V3_CAMERA, 0);
 }
 
+/// @brief Run the camera setup (as `CTS1+camera_setup()!` does) unless the camera's EPS channel is
+///     already on, then wait CAM_SETUP_WAIT_MS (petting the watchdog).
+/// @param[out] ran_out Whether the setup was run.
+/// @return 0 on success, else the CAM_setup() error.
+static uint8_t ensure_camera_setup(bool *ran_out) {
+    EPS_struct_pdu_housekeeping_data_eng_t pdu;
+    // If the EPS can't be read, assume it's off: the camera is off between captures (this blob
+    // powers it off when done), so a setup is far more likely needed than not.
+    if (
+        EPS_CMD_get_pdu_housekeeping_data_eng(&pdu) == 0
+        && (pdu.stat_ch_on_bitfield & (1U << EPS_CHANNEL_3V3_CAMERA))
+    ) {
+        *ran_out = false;
+        return 0;
+    }
+
+    *ran_out = true;
+    const uint8_t setup_err = CAM_setup();
+    if (setup_err != 0) {
+        return setup_err;
+    }
+
+    const uint32_t start_ms = uptime_ms();
+    while (uptime_ms() - start_ms < CAM_SETUP_WAIT_MS) {
+        pet_watchdog_if_due();
+        HAL_Delay(100);
+    }
+    return 0;
+}
+
 /// @brief Capture the image, convert it to .jpg, and fill the response.
 /// @return BLOB_ERR_OK on success. On failure before the capture runs, returns the error without
 ///     touching the response (blob_main() fills it in). Once the capture has run, the full JSON
@@ -968,6 +1004,12 @@ static CAM_capture_blob_error_enum_t capture_and_convert(
     if (LFS_ensure_mounted() != 0) {
         camera_power_off();
         return BLOB_ERR_LFS_NOT_MOUNTED;
+    }
+
+    bool cam_setup_ran;
+    if (ensure_camera_setup(&cam_setup_ran) != 0) {
+        camera_power_off();
+        return BLOB_ERR_CAM_SETUP_FAILED;
     }
 
     lfs_file_t img_file;
@@ -1060,8 +1102,9 @@ static CAM_capture_blob_error_enum_t capture_and_convert(
     // Response (full JSON, even on failure here, as the capture details help diagnose it).
     response_writer_t w = { .buf = response_buf, .size = response_buf_len, .pos = 0 };
     response_append(
-        &w, "{\"action\":\"%s\",\"result\":\"%s\",\"img\":\"%s\",\"jpg\":\"%s\"",
-        BLOB_NAME, camera_capture_blob_error_to_str(result), img_path, jpg_path
+        &w, "{\"action\":\"%s\",\"result\":\"%s\",\"img\":\"%s\",\"jpg\":\"%s\",\"cam_setup\":\"%s\"",
+        BLOB_NAME, camera_capture_blob_error_to_str(result), img_path, jpg_path,
+        cam_setup_ran ? "ran" : "skipped"
     );
 
     response_append(&w, ",\"meta\":%s", &header_buf[meta_start]);
