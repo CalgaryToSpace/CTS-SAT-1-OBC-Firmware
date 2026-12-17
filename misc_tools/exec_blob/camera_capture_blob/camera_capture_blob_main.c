@@ -7,8 +7,14 @@
 //  1. The `.img` file is converted to a `.jpg` file (saved alongside the original).
 //  2. Metadata (timestamp, ADCS attitude) is written to the `.img` file as text and to the `.jpg` file as EXIF metadata.
 //
-// Args Format: <img_file_path>;<lighting_mode>
+// Args Format: <img_file_path>;<lighting_mode>[;kwarg=val]
 // - lighting_mode: single char: d (daylight), m (medium), n (night), s (solar sail contrast)
+// Supported kwargs:
+// - power_after (default "auto"): camera power after a capture runs:
+//   - "auto": leave the camera on if any more captures (camera_capture telecommand, or
+//     exec_blob_from_fs of any camera_capture blob version) are pending in the agenda; else off.
+//   - "on": always leave it on. "off": always turn it off.
+//   On errors before/while triggering the capture, the camera is always turned off.
 //
 // Usage Example:
 // After uplinking the blob as "blobs/camera_capture_v3.blob", run:
@@ -20,13 +26,16 @@
 // 2. In the image capture example above, the `.jpg` file generated will have the filename
 //    `camera/2026-11/2026-11-17_023451.jpg`. The `.jpg` file is much smaller (about half the filesize),
 //    and is recommended for downlinking.
+// 3. v1 always turned the camera off when done. This blob follows the `power_after` kwarg, e.g.:
+//    CTS1+exec_blob_from_fs(blobs/camera_capture_v3.blob,0,camera/2026-11/2026-11-17_023451.img;d;power_after=off)!
 //
 // #########################################
 // ##### Implementation Details ############
 // #########################################
 //
 // Response Format (JSON):
-// {"action":"camera_capture_v3","result":"OK","img":"<path>","jpg":"<path>","cam_setup":"ran"|"skipped","meta":{<same as .img header>},
+// {"action":"camera_capture_v3","result":"OK","img":"<path>","jpg":"<path>","cam_setup":"ran"|"skipped",
+//  "power_after":"auto"|"on"|"off","capture_pending":true|false,"cam_left_on":true|false,"meta":{<same as .img header>},
 //  "capture":{"end_reason":"idle","rx_bytes":N,"written":N,"write_errs":N,"close_err":N,
 //    "first_data_ms":N,"duration_ms":N,"dma_restarts":N},
 //  "jpg_result":{"err":0,"bytes":N,"sentences":N,"first":N,"last":N,"total_field":N,"gaps":N,
@@ -94,6 +103,8 @@
 #include "timekeeping/timekeeping.h"
 #include "adcs_drivers/adcs_types.h"
 #include "eps_drivers/eps_types.h"
+#include "telecommand_exec/telecommand_executor.h"
+#include "telecommand_exec/telecommand_definitions.h"
 
 #define LFS_MAX_PATH_LENGTH 200
 #define JPG_PATH_BUF_LEN (LFS_MAX_PATH_LENGTH + 4) // Room to append ".jpg".
@@ -173,6 +184,7 @@ extern int snprintf(char *buf, unsigned int size, const char *fmt, ...);
 extern int vsnprintf(char *buf, unsigned int size, const char *fmt, va_list args);
 extern int strlen(const char *s);
 extern int strcmp(const char *a, const char *b);
+extern char *strstr(const char *haystack, const char *needle);
 extern unsigned int strnlen(const char *s, unsigned int max_len);
 extern int memcmp(const void *a, const void *b, unsigned int n);
 extern void *memcpy(void *dst, const void *src, unsigned int n);
@@ -215,7 +227,8 @@ typedef enum {
     BLOB_ERR_CAM_SETUP_FAILED = 29, // CAM_setup() failed (camera powered off again).
     BLOB_ERR_MISSING_ARGS = 135, // The img file path arg is missing.
     BLOB_ERR_INVALID_LIGHTING_MODE = 136, // The lighting mode arg isn't one of d,m,n,s.
-    BLOB_ERR_TOO_MANY_ARGS = 137, // There are args after the lighting mode.
+    BLOB_ERR_INVALID_KWARG = 137, // A kwarg was unknown or malformed (no '=').
+    BLOB_ERR_INVALID_POWER_AFTER = 138, // The power_after kwarg isn't one of auto,on,off.
 } CAM_capture_blob_error_enum_t;
 
 /// @brief Convert a CAM_capture_blob_error_enum_t into a short human-readable name, for use in
@@ -236,7 +249,8 @@ static const char *camera_capture_blob_error_to_str(CAM_capture_blob_error_enum_
         case BLOB_ERR_CAM_SETUP_FAILED: return "CAM_SETUP_FAILED";
         case BLOB_ERR_MISSING_ARGS: return "MISSING_ARGS";
         case BLOB_ERR_INVALID_LIGHTING_MODE: return "INVALID_LIGHTING_MODE";
-        case BLOB_ERR_TOO_MANY_ARGS: return "TOO_MANY_ARGS";
+        case BLOB_ERR_INVALID_KWARG: return "INVALID_KWARG";
+        case BLOB_ERR_INVALID_POWER_AFTER: return "INVALID_POWER_AFTER";
     }
     return "UNKNOWN_ERROR";
 }
@@ -956,8 +970,55 @@ static int32_t convert_img_to_jpg(const char *img_path, const char *jpg_path, co
 
 // ==================== Main ====================
 
+typedef enum {
+    POWER_AFTER_AUTO = 0, // On if another capture is pending in the agenda, else off.
+    POWER_AFTER_ON = 1,
+    POWER_AFTER_OFF = 2,
+} CAM_power_after_enum_t;
+
+/// @return 0 on success (sets *out), 1 if `str` isn't one of auto,on,off.
+static uint8_t power_after_from_str(const char *str, CAM_power_after_enum_t *out) {
+    if (strcmp(str, "auto") == 0) *out = POWER_AFTER_AUTO;
+    else if (strcmp(str, "on") == 0) *out = POWER_AFTER_ON;
+    else if (strcmp(str, "off") == 0) *out = POWER_AFTER_OFF;
+    else return 1;
+    return 0;
+}
+
+static const char *power_after_to_str(CAM_power_after_enum_t mode) {
+    switch (mode) {
+        case POWER_AFTER_AUTO: return "auto";
+        case POWER_AFTER_ON: return "on";
+        case POWER_AFTER_OFF: return "off";
+    }
+    return "?";
+}
+
 static void camera_power_off(void) {
     EPS_set_channel_enabled(EPS_CHANNEL_3V3_CAMERA, 0);
+}
+
+/// @brief Whether any camera capture is pending in the agenda: a `camera_capture` telecommand, or
+///     `exec_blob_from_fs` of any camera_capture blob (any version). This run is "executing", so
+///     it isn't counted. Stops at the first match.
+static bool has_pending_capture(void) {
+    for (uint16_t i = 0; i < TCMD_AGENDA_SIZE; i++) {
+        if (TCMD_agenda_is_valid[i] != TCMD_AGENDA_ENTRY_VALID_AND_PENDING) {
+            continue;
+        }
+        const TCMD_parsed_tcmd_to_execute_t *t = &TCMD_agenda[i];
+        if (t->tcmd_idx >= TCMD_NUM_TELECOMMANDS) {
+            continue;
+        }
+        const char *name = TCMD_telecommand_definitions[t->tcmd_idx].tcmd_name;
+        if (
+            strcmp(name, "camera_capture") == 0
+            || (strcmp(name, "exec_blob_from_fs") == 0 && strstr(t->args_str_no_parens, "camera_capture"))
+        ) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /// @brief Run the camera setup (as `CTS1+camera_setup()!` does) unless the camera's EPS channel is
@@ -995,7 +1056,7 @@ static uint8_t ensure_camera_setup(bool *ran_out) {
 ///     touching the response (blob_main() fills it in). Once the capture has run, the full JSON
 ///     response is always filled (with the error name in "result").
 static CAM_capture_blob_error_enum_t capture_and_convert(
-    const char *img_path, char lighting_mode,
+    const char *img_path, char lighting_mode, CAM_power_after_enum_t power_after,
     char *response_buf, uint16_t response_buf_len
 ) {
     char jpg_path[JPG_PATH_BUF_LEN];
@@ -1065,7 +1126,13 @@ static CAM_capture_blob_error_enum_t capture_and_convert(
     }
 
     receive_image(&s);
-    camera_power_off();
+    const bool capture_pending = has_pending_capture();
+    const bool cam_left_on = (
+        (power_after == POWER_AFTER_AUTO) ? capture_pending : (power_after == POWER_AFTER_ON)
+    );
+    if (!cam_left_on) {
+        camera_power_off();
+    }
 
     const int32_t close_result = lfs_file_close(&LFS_filesystem, &img_file);
 
@@ -1102,9 +1169,11 @@ static CAM_capture_blob_error_enum_t capture_and_convert(
     // Response (full JSON, even on failure here, as the capture details help diagnose it).
     response_writer_t w = { .buf = response_buf, .size = response_buf_len, .pos = 0 };
     response_append(
-        &w, "{\"action\":\"%s\",\"result\":\"%s\",\"img\":\"%s\",\"jpg\":\"%s\",\"cam_setup\":\"%s\"",
+        &w, "{\"action\":\"%s\",\"result\":\"%s\",\"img\":\"%s\",\"jpg\":\"%s\",\"cam_setup\":\"%s\","
+        "\"power_after\":\"%s\",\"capture_pending\":%s,\"cam_left_on\":%s",
         BLOB_NAME, camera_capture_blob_error_to_str(result), img_path, jpg_path,
-        cam_setup_ran ? "ran" : "skipped"
+        cam_setup_ran ? "ran" : "skipped",
+        power_after_to_str(power_after), capture_pending ? "true" : "false", cam_left_on ? "true" : "false"
     );
 
     response_append(&w, ",\"meta\":%s", &header_buf[meta_start]);
@@ -1161,13 +1230,34 @@ uint8_t blob_main(
         return error_response(response_buf, response_buf_len, BLOB_ERR_INVALID_LIGHTING_MODE);
     }
 
-    if (pos < args_str_len) {
-        return error_response(response_buf, response_buf_len, BLOB_ERR_TOO_MANY_ARGS);
+    // Remaining tokens are kwargs (key=value).
+    CAM_power_after_enum_t power_after = POWER_AFTER_AUTO;
+    while (pos < args_str_len) {
+        char kwarg_token[32];
+        pos = parse_token(args_str, pos, args_str_len, kwarg_token, sizeof(kwarg_token));
+        if (kwarg_token[0] == '\0') continue; // Tolerate empty tokens (e.g., trailing ';').
+
+        uint16_t eq = 0;
+        while (kwarg_token[eq] != '\0' && kwarg_token[eq] != '=') eq++;
+        if (kwarg_token[eq] != '=') {
+            return error_response(response_buf, response_buf_len, BLOB_ERR_INVALID_KWARG);
+        }
+        kwarg_token[eq] = '\0';
+        const char *value = &kwarg_token[eq + 1];
+
+        if (strcmp(kwarg_token, "power_after") == 0) {
+            if (power_after_from_str(value, &power_after) != 0) {
+                return error_response(response_buf, response_buf_len, BLOB_ERR_INVALID_POWER_AFTER);
+            }
+        }
+        else {
+            return error_response(response_buf, response_buf_len, BLOB_ERR_INVALID_KWARG);
+        }
     }
 
     response_buf[0] = '\0';
     const CAM_capture_blob_error_enum_t err = capture_and_convert(
-        arg0_img_path, lighting_mode, response_buf, response_buf_len
+        arg0_img_path, lighting_mode, power_after, response_buf, response_buf_len
     );
     // Failures before the capture runs leave the response empty (see capture_and_convert()).
     if (err != BLOB_ERR_OK && response_buf[0] == '\0') {

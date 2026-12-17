@@ -931,8 +931,14 @@ of complex (large) images end early. Since we're upgrading it anyway, there are 
 ### Description
 
 ```
- Args Format: <img_file_path>;<lighting_mode>
+ Args Format: <img_file_path>;<lighting_mode>[;kwarg=val]
  - lighting_mode: single char: d (daylight), m (medium), n (night), s (solar sail contrast)
+ Supported kwargs:
+ - power_after (default "auto"): camera power after a capture runs:
+   - "auto": leave the camera on if any more captures (camera_capture telecommand, or
+     exec_blob_from_fs of any camera_capture blob version) are pending in the agenda; else off.
+   - "on": always leave it on. "off": always turn it off.
+   On errors before/while triggering the capture, the camera is always turned off.
 ```
 
 ### New Features
@@ -956,6 +962,9 @@ This will produce the following files:
  2. In the image capture example above, the `.jpg` file generated will have the filename
     `camera/2026-11/2026-11-17_023451.jpg`. The `.jpg` file is much smaller (about half the filesize),
     and is recommended for downlinking.
+ 3. To force the camera off after the capture (e.g., ignoring pending captures), add `;power_after=off`:
+    `CTS1+exec_blob_from_fs(blobs/camera_capture_v3.blob,0,camera/2026-11/2026-11-17_023451.img;d;power_after=off)!`.
+    The response's `"cam_left_on"` and `"capture_pending"` show what happened.
 
 ### Versions
 
@@ -971,3 +980,4 @@ This will produce the following files:
     * Feature: The header includes the raw Coarse Sun Sensor (CSS) values, keyed by face name.
     * Change: Target longitude/latitude in the header have 5 decimal places (was 6).
     * Feature: Runs the camera setup (power-on + baud rate change, then an 8 s wait) if the camera's EPS channel is off, so `CTS1+camera_setup()!` is no longer needed first.
+    * Feature: Optional `power_after` kwarg (`power_after=auto|on|off`). By default (`auto`), the camera is left on if more captures are pending in the agenda, saving the setup and 8 s wait on the next capture.
