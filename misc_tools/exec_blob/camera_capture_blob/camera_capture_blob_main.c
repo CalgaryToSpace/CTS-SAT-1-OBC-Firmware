@@ -51,11 +51,13 @@
 //
 // Header Format (first line of the .img file):
 // START_CAM:{"blob":"camera_capture_v3","lighting":"d","epoch_ms":N,"sync_src":"G",
-//  "sec_since_sync":N|null,"adcs":{"ok":true,"ctrl_mode":N,"est_mode":N,"rpy_deg":[F,F,F],
+//  "sec_since_sync":N|null,"pre_capture_ms":N,"adcs":{"ok":true,"ctrl_mode":N,"est_mode":N,"rpy_deg":[F,F,F],
 //  "target":{"lon_deg":F,"lat_deg":F,"alt_m":F},
 //  "css":{"zenith":N,"nadir":N,"normal":N,"anti_normal":N,"mpi":[N,N],"antenna":[N,N]}}}
 // - "epoch_ms" and "sec_since_sync" are read right before the header is written, just
 //   before the capture trigger is sent to the camera (which is when the camera takes the picture).
+// - "pre_capture_ms" is the time from the start of this blob's code to when "epoch_ms" is read
+//   (camera setup, if run, + file open + ADCS queries). Excludes loading the blob from the filesystem.
 // - "target" is only present when ctrl_mode is a target-tracking mode (7 or 15).
 // - If the ADCS doesn't respond: "adcs":{"ok":false,"err":N}.
 // - If only the attitude/target/CSS query fails: "att_err":N / "target":{"err":N} / "css_err":N.
@@ -446,8 +448,11 @@ static void append_adcs_json(response_writer_t *w) {
 
 /// @brief Build the metadata JSON object (no prefix, no newline) into `w`.
 /// @note The ADCS is queried first, so that the time is read as close to the trigger as possible.
+/// @param blob_start_uptime_ms Uptime when blob_main() started (for "pre_capture_ms").
 /// @param[out] epoch_ms_out The "epoch_ms" written to the JSON (for the EXIF timestamp).
-static void build_meta_json(response_writer_t *w, char lighting_mode, uint64_t *epoch_ms_out) {
+static void build_meta_json(
+    response_writer_t *w, char lighting_mode, uint32_t blob_start_uptime_ms, uint64_t *epoch_ms_out
+) {
     // ADCS goes into a scratch writer first, so the time can be read after it.
     char adcs_json[320];
     response_writer_t adcs_w = { .buf = adcs_json, .size = sizeof(adcs_json), .pos = 0 };
@@ -474,6 +479,7 @@ static void build_meta_json(response_writer_t *w, char lighting_mode, uint64_t *
     else {
         response_append(w, "%lu", (now_uptime_ms - TIME_system_uptime_at_last_time_resync_ms) / 1000);
     }
+    response_append(w, ",\"pre_capture_ms\":%lu", now_uptime_ms - blob_start_uptime_ms);
     response_append(w, ",\"adcs\":%s}", adcs_json);
 }
 
@@ -1096,7 +1102,7 @@ static uint8_t ensure_camera_setup(bool *ran_out) {
 ///     response is always filled (with the error name in "result").
 static CAM_capture_blob_error_enum_t capture_and_convert(
     const char *img_path, char lighting_mode, CAM_power_after_enum_t power_after, bool keep_img,
-    char *response_buf, uint16_t response_buf_len
+    uint32_t blob_start_uptime_ms, char *response_buf, uint16_t response_buf_len
 ) {
     char jpg_path[JPG_PATH_BUF_LEN];
     make_jpg_path(img_path, jpg_path);
@@ -1134,7 +1140,7 @@ static CAM_capture_blob_error_enum_t capture_and_convert(
     response_append(&header_w, "START_CAM:");
     const uint16_t meta_start = header_w.pos;
     uint64_t epoch_ms;
-    build_meta_json(&header_w, lighting_mode, &epoch_ms);
+    build_meta_json(&header_w, lighting_mode, blob_start_uptime_ms, &epoch_ms);
     const uint16_t meta_end = header_w.pos;
     response_append(&header_w, "\n");
 
@@ -1263,6 +1269,7 @@ uint8_t blob_main(
     const char *args_str,
     char *response_buf, unsigned short response_buf_len
 ) {
+    const uint32_t blob_start_uptime_ms = uptime_ms(); // For "pre_capture_ms".
     const uint16_t args_str_len = strlen(args_str);
     uint16_t pos = 0;
 
@@ -1315,7 +1322,7 @@ uint8_t blob_main(
 
     response_buf[0] = '\0';
     const CAM_capture_blob_error_enum_t err = capture_and_convert(
-        arg0_img_path, lighting_mode, power_after, keep_img, response_buf, response_buf_len
+        arg0_img_path, lighting_mode, power_after, keep_img, blob_start_uptime_ms, response_buf, response_buf_len
     );
     // Failures before the capture runs leave the response empty (see capture_and_convert()).
     if (err != BLOB_ERR_OK && response_buf[0] == '\0') {

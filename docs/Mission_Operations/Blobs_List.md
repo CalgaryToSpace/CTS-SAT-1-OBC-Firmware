@@ -985,3 +985,4 @@ This will produce `camera/2026-11/2026-11-17_023451.jpg`. The raw
     * Feature: Runs the camera setup (power-on + baud rate change, then an 8 s wait) if the camera's EPS channel is off, so `CTS1+camera_setup()!` is no longer needed first.
     * Feature: Optional `power_after` kwarg (`power_after=auto|on|off`). By default (`auto`), the camera is left on if more captures are pending in the agenda, saving the setup and 8 s wait on the next capture.
     * Change: The `.img` is deleted after a fully successful run (saves space). Add `keep_img=true` to keep it.
+    * Feature: The header includes `"pre_capture_ms"`: time from the blob starting to the capture timestamp (camera setup, file open, ADCS queries).
