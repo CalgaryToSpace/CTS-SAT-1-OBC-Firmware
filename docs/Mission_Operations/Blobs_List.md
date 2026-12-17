@@ -937,7 +937,7 @@ of complex (large) images end early. Since we're upgrading it anyway, there are 
 
 ### New Features
 1. The `.img` file is converted to a `.jpg` file (saved alongside the original).
-2. Metadata (timestamp, ADCS attitude) is written to the `.img` file as text and to the `.jpg` file as EXIF metadata.
+2. Metadata (timestamp, ADCS attitude, Coarse Sun Sensor values) is written to the `.img` file as text and to the `.jpg` file as EXIF metadata.
 
 ### Usage Example
 After uplinking the blob as "blobs/camera_capture_v3.blob", run:
@@ -967,3 +967,7 @@ This will produce the following files:
     * Fix: Early timeouts caused images to be chopped off; fixed in this version.
     * Feature: The `.img` files have a header with a timestamp and ADCS attitude data.
     * Feature: The `.img` file is converted to a `.jpg` file (which has a smaller file size, and has EXIF metadata).
+* v3
+    * Safety: The `.img` to `.jpg` conversion is capped at 60 seconds.
+    * Feature: The header includes the raw Coarse Sun Sensor (CSS) values, keyed by face name.
+    * Change: Target longitude/latitude in the header have 5 decimal places (was 6).

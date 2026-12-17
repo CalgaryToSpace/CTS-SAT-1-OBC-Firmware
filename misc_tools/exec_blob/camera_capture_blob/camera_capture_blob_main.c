@@ -40,12 +40,19 @@
 // Header Format (first line of the .img file):
 // START_CAM:{"blob":"camera_capture_v3","lighting":"d","epoch_ms":N,"sync_src":"G",
 //  "sec_since_sync":N|null,"adcs":{"ok":true,"ctrl_mode":N,"est_mode":N,"rpy_deg":[F,F,F],
-//  "target":{"lon_deg":F,"lat_deg":F,"alt_m":F}}}
+//  "target":{"lon_deg":F,"lat_deg":F,"alt_m":F},
+//  "css":{"zenith":N,"nadir":N,"normal":N,"anti_normal":N,"mpi":[N,N],"antenna":[N,N]}}}
 // - "epoch_ms" and "sec_since_sync" are read right before the header is written, just
 //   before the capture trigger is sent to the camera (which is when the camera takes the picture).
 // - "target" is only present when ctrl_mode is a target-tracking mode (7 or 15).
 // - If the ADCS doesn't respond: "adcs":{"ok":false,"err":N}.
-// - If only the attitude/target query fails: "att_err":N / "target":{"err":N}.
+// - If only the attitude/target/CSS query fails: "att_err":N / "target":{"err":N} / "css_err":N.
+// - "css" is the raw Coarse Sun Sensor values (0-255), keyed by face name:
+//   "zenith" = CSS5 (Sun/Zenith face, CTS +Y), "nadir" = CSS7 (Boom/Nadir face, CTS -Y),
+//   "normal" = CSS4 (orbit-normal face, CTS -X), "anti_normal" = CSS3 (Stack Pin Header face, CTS +X),
+//   "mpi" = [CSS1 (nadir side), CSS2 (zenith side)] (MPI faceplate, CTS +Z),
+//   "antenna" = [CSS6 (inner), CSS9 (outer)] (Antenna face, CTS -Z).
+//   CSS8 (dead) and CSS10 (not fitted) are left out.
 //
 // EXIF Metadata (APP1 segment in the .jpg, inserted right after the SOI marker):
 // - Make: "CalgaryToSpace", Model: "FrontierSat (CTS-SAT-1)", Software: "camera_capture_v3"
@@ -120,10 +127,10 @@ static const char *BLOB_NAME = "camera_capture_v3";
 #define CONVERT_READ_BUF_LEN 256
 #define CONVERT_SENTENCES_PER_WRITE 8
 
-#define HEADER_BUF_LEN 448
+#define HEADER_BUF_LEN 512
 
 #define EXIF_MAKE "CalgaryToSpace"
-#define EXIF_MODEL "FrontierSat (CTS-SAT-1)"
+#define EXIF_MODEL "FrontierSat (CTS-SAT-1) piCAM"
 
 // Values of `CAMERA_uart_write_state_enum_t` (uart_handler/uart_handler.h). That header can't be
 // included because it needs the STM32 HAL headers. The enum is 1 byte (short enums).
@@ -182,6 +189,8 @@ extern void GEN_uint64_to_str(uint64_t value, char *buffer);
 extern uint8_t ADCS_get_current_state_1(ADCS_current_state_1_struct_t *output_struct);
 extern uint8_t ADCS_get_estimated_attitude_angles(ADCS_estimated_attitude_angles_struct_t *output_struct);
 extern uint8_t ADCS_get_tracking_controller_target_reference(ADCS_tracking_controller_target_struct_t *output_struct);
+extern uint8_t ADCS_get_raw_coarse_sun_sensor_1_to_6(ADCS_raw_coarse_sun_sensor_1_to_6_struct_t *output_struct);
+extern uint8_t ADCS_get_raw_coarse_sun_sensor_7_to_10(ADCS_raw_coarse_sun_sensor_7_to_10_struct_t *output_struct);
 
 
 // ==================== Error Enum ====================
@@ -382,6 +391,30 @@ static void append_adcs_json(response_writer_t *w) {
         }
     }
 
+    // Raw CSS values, keyed by face name. Faces with two CSSs list them in CSS-number order:
+    // mpi:[1 (nadir side), 2 (zenith side)], antenna:[6 (inner), 9 (outer)]. CSS8 (dead) and
+    // CSS10 (not fitted) are left out.
+    ADCS_raw_coarse_sun_sensor_1_to_6_struct_t css_a;
+    ADCS_raw_coarse_sun_sensor_7_to_10_struct_t css_b;
+    uint8_t css_err = ADCS_get_raw_coarse_sun_sensor_1_to_6(&css_a);
+    if (css_err == 0) {
+        css_err = ADCS_get_raw_coarse_sun_sensor_7_to_10(&css_b);
+    }
+    if (css_err != 0) {
+        response_append(w, ",\"css_err\":%u", css_err);
+    }
+    else {
+        response_append(
+            w,
+            ",\"css\":{\"zenith\":%u,\"nadir\":%u,\"normal\":%u,\"anti_normal\":%u,"
+            "\"mpi\":[%u,%u],\"antenna\":[%u,%u]}",
+            css_a.coarse_sun_sensor_5, css_b.coarse_sun_sensor_7,
+            css_a.coarse_sun_sensor_4, css_a.coarse_sun_sensor_3,
+            css_a.coarse_sun_sensor_1, css_a.coarse_sun_sensor_2,
+            css_a.coarse_sun_sensor_6, css_b.coarse_sun_sensor_9
+        );
+    }
+
     response_append(w, "}");
 }
 
@@ -390,7 +423,7 @@ static void append_adcs_json(response_writer_t *w) {
 /// @param[out] epoch_ms_out The "epoch_ms" written to the JSON (for the EXIF timestamp).
 static void build_meta_json(response_writer_t *w, char lighting_mode, uint64_t *epoch_ms_out) {
     // ADCS goes into a scratch writer first, so the time can be read after it.
-    char adcs_json[256];
+    char adcs_json[320];
     response_writer_t adcs_w = { .buf = adcs_json, .size = sizeof(adcs_json), .pos = 0 };
     adcs_json[0] = '\0';
     append_adcs_json(&adcs_w);
