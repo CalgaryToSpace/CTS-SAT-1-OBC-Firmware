@@ -12,7 +12,8 @@
 // Supported kwargs:
 // - power_after (default "auto"): camera power after a capture runs:
 //   - "auto": leave the camera on if any more captures (camera_capture telecommand, or
-//     exec_blob_from_fs of any camera_capture blob version) are pending in the agenda; else off.
+//     exec_blob_from_fs of any camera_capture blob version) are pending in the agenda, unless a
+//     camera_setup is scheduled to run before the next one (it powers the camera on itself); else off.
 //   - "on": always leave it on. "off": always turn it off.
 //   On errors before/while triggering the capture, the camera is always turned off.
 //
@@ -35,7 +36,7 @@
 //
 // Response Format (JSON):
 // {"action":"camera_capture_v3","result":"OK","img":"<path>","jpg":"<path>","cam_setup":"ran"|"skipped",
-//  "power_after":"auto"|"on"|"off","capture_pending":true|false,"cam_left_on":true|false,"meta":{<same as .img header>},
+//  "power_after":"auto"|"on"|"off","capture_pending":true|false,"setup_first":true|false,"cam_left_on":true|false,"meta":{<same as .img header>},
 //  "capture":{"end_reason":"idle","rx_bytes":N,"written":N,"write_errs":N,"close_err":N,
 //    "first_data_ms":N,"duration_ms":N,"dma_restarts":N},
 //  "jpg_result":{"err":0,"bytes":N,"sentences":N,"first":N,"last":N,"total_field":N,"gaps":N,
@@ -998,37 +999,60 @@ static void camera_power_off(void) {
     EPS_set_channel_enabled(EPS_CHANNEL_3V3_CAMERA, 0);
 }
 
-/// @brief Whether any camera capture is pending in the agenda: a `camera_capture` telecommand, or
-///     `exec_blob_from_fs` of any camera_capture blob (any version). This run is "executing", so
-///     it isn't counted. Stops at the first match.
-static bool has_pending_capture(void) {
+/// @brief Find the next pending camera capture in the agenda (a `camera_capture` telecommand, or
+///     `exec_blob_from_fs` of any camera_capture blob version), and whether a pending
+///     `camera_setup` runs before it. This run is "executing", so it isn't counted.
+/// @note "Next" follows the agenda's execution order: earliest tsexec first, then lowest slot.
+/// @param[out] setup_first_out Whether a `camera_setup` runs before the next capture (only
+///     meaningful if a capture is pending).
+/// @return Whether any capture is pending.
+static bool find_next_capture(bool *setup_first_out) {
     // Look up the telecommand indices once, so the agenda loop only compares integers.
     // -1 (not found) never matches a uint8_t tcmd_idx.
-    int16_t camera_capture_tcmd_idx = -1;
-    int16_t exec_blob_tcmd_idx = -1;
+    int16_t camera_capture_idx = -1;
+    int16_t exec_blob_idx = -1;
+    int16_t camera_setup_idx = -1;
     for (int16_t d = 0; d < TCMD_NUM_TELECOMMANDS; d++) {
         const char *name = TCMD_telecommand_definitions[d].tcmd_name;
-        if (strcmp(name, "camera_capture") == 0) {
-            camera_capture_tcmd_idx = d;
-        }
-        else if (strcmp(name, "exec_blob_from_fs") == 0) {
-            exec_blob_tcmd_idx = d;
-        }
+        if (strcmp(name, "camera_capture") == 0) camera_capture_idx = d;
+        else if (strcmp(name, "exec_blob_from_fs") == 0) exec_blob_idx = d;
+        else if (strcmp(name, "camera_setup") == 0) camera_setup_idx = d;
     }
 
+    // Slots are scanned in ascending order and only a strictly earlier tsexec replaces the best,
+    // so ties keep the lowest slot (matching TCMD_get_next_tcmd_agenda_slot_to_execute()).
+    int16_t capture_slot = -1;
+    uint64_t capture_ts = 0;
+    int16_t setup_slot = -1;
+    uint64_t setup_ts = 0;
     for (uint16_t i = 0; i < TCMD_AGENDA_SIZE; i++) {
         if (TCMD_agenda_is_valid[i] != TCMD_AGENDA_ENTRY_VALID_AND_PENDING) {
             continue;
         }
         const TCMD_parsed_tcmd_to_execute_t *t = &TCMD_agenda[i];
-        if (
-            t->tcmd_idx == camera_capture_tcmd_idx
-            || (t->tcmd_idx == exec_blob_tcmd_idx && strstr(t->args_str_no_parens, "camera_capture"))
+        const uint64_t ts = t->timestamp_to_execute;
+        if (t->tcmd_idx == camera_setup_idx) {
+            if (setup_slot < 0 || ts < setup_ts) {
+                setup_slot = i;
+                setup_ts = ts;
+            }
+        }
+        else if (
+            t->tcmd_idx == camera_capture_idx
+            || (t->tcmd_idx == exec_blob_idx && strstr(t->args_str_no_parens, "camera_capture"))
         ) {
-            return true;
+            if (capture_slot < 0 || ts < capture_ts) {
+                capture_slot = i;
+                capture_ts = ts;
+            }
         }
     }
-    return false;
+
+    *setup_first_out = (
+        capture_slot >= 0 && setup_slot >= 0
+        && (setup_ts < capture_ts || (setup_ts == capture_ts && setup_slot < capture_slot))
+    );
+    return capture_slot >= 0;
 }
 
 /// @brief Run the camera setup (as `CTS1+camera_setup()!` does) unless the camera's EPS channel is
@@ -1136,9 +1160,13 @@ static CAM_capture_blob_error_enum_t capture_and_convert(
     }
 
     receive_image(&s);
-    const bool capture_pending = has_pending_capture();
+    bool setup_first;
+    const bool capture_pending = find_next_capture(&setup_first);
     const bool cam_left_on = (
-        (power_after == POWER_AFTER_AUTO) ? capture_pending : (power_after == POWER_AFTER_ON)
+        // Auto: off if no capture is coming, or if a camera_setup runs first (it powers the camera
+        // on itself, so leaving it on in between would only waste power).
+        (power_after == POWER_AFTER_AUTO) ? (capture_pending && !setup_first)
+        : (power_after == POWER_AFTER_ON)
     );
     if (!cam_left_on) {
         camera_power_off();
@@ -1180,10 +1208,11 @@ static CAM_capture_blob_error_enum_t capture_and_convert(
     response_writer_t w = { .buf = response_buf, .size = response_buf_len, .pos = 0 };
     response_append(
         &w, "{\"action\":\"%s\",\"result\":\"%s\",\"img\":\"%s\",\"jpg\":\"%s\",\"cam_setup\":\"%s\","
-        "\"power_after\":\"%s\",\"capture_pending\":%s,\"cam_left_on\":%s",
+        "\"power_after\":\"%s\",\"capture_pending\":%s,\"setup_first\":%s,\"cam_left_on\":%s",
         BLOB_NAME, camera_capture_blob_error_to_str(result), img_path, jpg_path,
         cam_setup_ran ? "ran" : "skipped",
-        power_after_to_str(power_after), capture_pending ? "true" : "false", cam_left_on ? "true" : "false"
+        power_after_to_str(power_after), capture_pending ? "true" : "false",
+        setup_first ? "true" : "false", cam_left_on ? "true" : "false"
     );
 
     response_append(&w, ",\"meta\":%s", &header_buf[meta_start]);

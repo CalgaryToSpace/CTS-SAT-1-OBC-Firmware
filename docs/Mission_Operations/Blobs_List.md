@@ -936,7 +936,8 @@ of complex (large) images end early. Since we're upgrading it anyway, there are 
  Supported kwargs:
  - power_after (default "auto"): camera power after a capture runs:
    - "auto": leave the camera on if any more captures (camera_capture telecommand, or
-     exec_blob_from_fs of any camera_capture blob version) are pending in the agenda; else off.
+     exec_blob_from_fs of any camera_capture blob version) are pending in the agenda, unless a
+     camera_setup is scheduled to run before the next one (it powers the camera on itself); else off.
    - "on": always leave it on. "off": always turn it off.
    On errors before/while triggering the capture, the camera is always turned off.
 ```
@@ -964,7 +965,7 @@ This will produce the following files:
     and is recommended for downlinking.
  3. To force the camera off after the capture (e.g., ignoring pending captures), add `;power_after=off`:
     `CTS1+exec_blob_from_fs(blobs/camera_capture_v3.blob,0,camera/2026-11/2026-11-17_023451.img;d;power_after=off)!`.
-    The response's `"cam_left_on"` and `"capture_pending"` show what happened.
+    The response's `"cam_left_on"`, `"capture_pending"` and `"setup_first"` show what happened.
 
 ### Versions
 
