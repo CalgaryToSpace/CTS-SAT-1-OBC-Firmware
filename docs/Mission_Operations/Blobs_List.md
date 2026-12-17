@@ -29,6 +29,7 @@ The following is the list of blobs which are ready-to-use on FrontierSat.
 - [`blobs/analyze_mpi_data_v{1,2}.blob`](#blobsanalyze_mpi_data_v12blob)
 - [`blobs/adcs_tweak_config_v1.blob`](#blobsadcs_tweak_config_v1blob)
 - [`blobs/camera_capture_v2.blob`](#blobscamera_capture_v2blob)
+- [`blobs/find_aurora_jpgs_v1.blob`](#blobsfind_aurora_jpgs_v1blob)
 
 ## `blobs/hello_world_v1.blob`
 
@@ -967,3 +968,57 @@ This will produce the following files:
     * Fix: Early timeouts caused images to be chopped off; fixed in this version.
     * Feature: The `.img` files have a header with a timestamp and ADCS attitude data.
     * Feature: The `.img` file is converted to a `.jpg` file (which has a smaller file size, and has EXIF metadata).
+
+## `blobs/find_aurora_jpgs_v1.blob`
+
+Blob that lists every file under a directory (recursively), and scores each `.jpg` for how likely it is to show aurora (green, red/pink, or blue/purple), to pick which photos to downlink.
+
+### Description
+
+```
+ Args Format: <dir_path>  or  <dir_path>;kwarg1=val;kwarg2=val
+ - dir_path: directory to list (e.g., "camera"). Use "/" for the whole filesystem.
+ Supported kwargs:
+  - skip: Leave out the first N files (to get the next page; see "next"). Default: 0.
+  - min_blocks: Blocks of one aurora colour needed to flag a .jpg as aurora. Default: 60.
+  - min_luma: Dimmest block (0-255 luma) counted as lit; the camera's night black level is ~14.
+      Default: 15.
+  - max_mean_luma: Brightest whole-image mean luma (0-255) that's flagged; daytime photos and
+      sun glare (mean 70-115) are blue or pink all over. Default: 40.
+```
+
+Each `.jpg` is scored by counting its lit 16x16-pixel blocks of each aurora colour, using only the JPEG's DC (block average) coefficients:
+
+| Colour | Emission | Test (Cb, Cr relative to 128) |
+|---|---|---|
+| green | 557.7 nm oxygen | Cr <= -1.5 and Cb < 0.5 |
+| red to pink/magenta | 630 nm oxygen | Cr >= 1.5 and Cb > -0.5 Cr |
+| blue to purple | 427.8 nm N2+ | Cb >= 1.5 and Cr < 1.5 |
+
+The camera's noise speckle (grey) and sodium city lights (orange/yellow) don't count, and bright frames (daytime, sun glare) aren't flagged. The thresholds were tuned on green aurora only; red/pink and blue/purple were checked on synthetic bands. The score ranks photos to look at: thin arcs can score low, and a diffuse green cast can score high, so check the flagged and borderline ones by eye.
+
+The response is tightly-packed JSON, one page per run (the response buffer fits ~32 files):
+
+```json
+{
+    "action": "find_aurora_jpgs_v1", "dir": "camera", "min_luma": 15, "max_mean_luma": 40,
+    "min_blocks": 60, "skip": 0,
+    "files": [
+        ["camera/2026-12/2026-12-05_042908Z.jpg", 7710, 18, 782, 0, 0, 1],
+        ["camera/2026-12/2026-12-05_042908Z.img", 15200],
+        ["camera/2026-12/2026-12-12_173914Z.jpg", 6387, -3]
+    ],
+    "aurora_count": 1,
+    "next": 32
+}
+```
+
+Each file is `[path, size]` (not a `.jpg`), `[path, size, err]` (-2: LFS read error; -3: not a readable baseline colour JPEG), or `[path, size, mean_luma, green, red, blue, aurora]`. `aurora` is 1 when `mean_luma <= max_mean_luma` and any colour has at least `min_blocks` blocks. `next` is the `skip` to pass for the next page (`null` when done); a page also ends after 40 s.
+
+### Example Usage
+
+```
+CTS1+exec_blob_from_fs(blobs/find_aurora_jpgs_v1.blob,0,camera)!
+CTS1+exec_blob_from_fs(blobs/find_aurora_jpgs_v1.blob,0,camera;skip=32)!
+CTS1+exec_blob_from_fs(blobs/find_aurora_jpgs_v1.blob,0,camera/2026-12;min_blocks=100)!
+```
