@@ -42,12 +42,15 @@
 //  "power_after":"auto"|"on"|"off","capture_pending":true|false,"setup_first":true|false,"cam_left_on":true|false,
 //  "img_deleted":true|false,"meta":{<same as .img header>},"cam_telemetry":{<see below>}|null,
 //  "capture":{"end_reason":"telemetry_received","rx_bytes":N,"written":N,"write_errs":N,"close_err":N,
-//    "first_data_ms":N,"duration_ms":N,"dma_restarts":N},
+//    "first_data_ms":N,"duration_ms":N,"dma_restarts":N,"prealloc_ms":N,"max_write_ms":N},
 //  "jpg_result":{"err":0,"bytes":N,"sentences":N,"first":N,"last":N,"total_field":N,"gaps":N,
 //    "missing":N,"bad_lines":N,"exif":true,"convert_ms":N,"timed_out":false,"complete":true}}
 // - If the conversion takes over CONVERT_MAX_DURATION_MS, it stops there: "timed_out" is true, the
 //   .jpg is partial (bottom of the image missing), and "result" is "JPG_CONVERT_TIMEOUT". The .img
 //   is complete, so it can still be downlinked.
+// - "prealloc_ms" is how long allocating + erasing the .img's first block took (before the
+//   capture). "max_write_ms" is the slowest single .img write during the capture: the DMA buffer
+//   holds ~1.4 s of data, so one much longer than ~700 ms risks losing part of the image.
 // - "cam_telemetry" is the camera's telemetry sentence (the "@FACE" line sent after the image), decoded:
 //   {"sentences":N,"sync_tries":N,"jpeg_bytes":N,"in_mV":N,"in_mA":N,"core_mV":N,"core_mA":N,
 //    "baud":N|null,"fw":"7.0"}
@@ -65,8 +68,8 @@
 //   trigger is sent to the camera (which is when the camera takes the picture). Everything slow
 //   (ADCS queries, DMA setup) runs before it, and the header is written after the trigger.
 // - "pre_capture_ms" is the time from the start of this blob's code to when "epoch_ms" is read
-//   (camera setup, if run, + file open + ADCS queries + DMA start). Excludes loading the blob from
-//   the filesystem.
+//   (camera setup, if run, + file open + allocating the .img's first block (see "prealloc_ms" in
+//   the response) + ADCS queries + DMA start). Excludes loading the blob from the filesystem.
 // - "target" is only present when ctrl_mode is a target-tracking mode (7 or 15).
 // - If the ADCS doesn't respond: "adcs":{"ok":false,"err":N}. ("ok" is only present then.)
 // - If only the attitude/target/CSS query fails: "att_err":N / "target":{"err":N} / "css_err":N.
@@ -91,7 +94,9 @@
 //  1. Right before the capture, queries the ADCS (control mode, estimation mode, estimated attitude
 //     angles, and the tracking target if in a target-tracking control mode), starts the RX DMA,
 //     then reads the current time immediately before sending the capture trigger.
-//  2. Writes that metadata as a JSON header line in the .img file: `START_CAM:{...}\n`.
+//  2. Writes that metadata as a JSON header line in the .img file: `START_CAM:{...}\n`. The
+//     "START_CAM:" prefix is written first, before the ADCS queries, so that littlefs allocates and
+//     erases the file's first block then, not while the camera is streaming.
 //  3. Captures the image (raw camera ASCII sentences) into the .img file, using:
 //      - the nominal exit: the camera's final "@FACE" telemetry sentence arriving in full,
 //      - a first-data timeout (trigger -> first sentence): FIRST_DATA_TIMEOUT_MS,
@@ -527,6 +532,8 @@ typedef struct {
     uint32_t rx_bytes; // Bytes received by the DMA.
     uint32_t first_data_ms; // Trigger to FIRST_DATA_MIN_BYTES received. 0 if never.
     uint32_t duration_ms;
+    uint32_t prealloc_ms; // The "START_CAM:" write that allocates + erases the first block.
+    uint32_t max_write_ms; // Slowest single .img write after that (a long one can lose data).
     uint8_t dma_restarts;
     uint8_t next_half; // Which half (1 or 2) is next in the stream, so halves are written in order.
     capture_end_reason_t end_reason;
@@ -539,9 +546,12 @@ typedef struct {
 
 static void write_to_img(capture_state_t *s, const volatile uint8_t *data, uint32_t len) {
     if (len == 0) return;
+    const uint32_t start_ms = uptime_ms();
     const lfs_ssize_t result = lfs_file_write(
         &LFS_filesystem, s->img_file, (const uint8_t *)data, len
     );
+    const uint32_t write_ms = uptime_ms() - start_ms;
+    if (write_ms > s->max_write_ms) s->max_write_ms = write_ms;
     if (result < 0) {
         s->write_errors++;
     }
@@ -1299,6 +1309,24 @@ static CAM_capture_blob_error_enum_t capture_and_convert(
         .end_reason = CAPTURE_END_IDLE,
     };
 
+    // Write "START_CAM:" now, with littlefs inlining off for this one write, so it allocates and
+    // erases the file's first block (a free-block scan + erase, which can take seconds) before
+    // the capture. Otherwise that happens on the first camera-data write, while the camera is
+    // streaming, and the DMA buffer (~1.4 s) overflows: whole half-buffers of the image are lost.
+    // The rest of the .img (up to ~128 KiB) then only needs page programs. inline_max is restored
+    // right after: once a file is outlined, littlefs never inlines it again.
+    const lfs_size_t saved_inline_max = LFS_filesystem.inline_max;
+    LFS_filesystem.inline_max = 0; // 0 = inlining disabled (littlefs's internal value).
+    write_to_img(&s, (const uint8_t *)"START_CAM:", 10);
+    LFS_filesystem.inline_max = saved_inline_max;
+    s.prealloc_ms = s.max_write_ms;
+    s.max_write_ms = 0;
+    if (s.write_errors > 0) {
+        lfs_file_close(&LFS_filesystem, &img_file);
+        camera_power_off();
+        return BLOB_ERR_HEADER_WRITE_FAILED;
+    }
+
     // Query the ADCS first (slow: up to seconds), so nothing slow runs between reading the time
     // and sending the trigger.
     char adcs_json[320];
@@ -1326,9 +1354,10 @@ static CAM_capture_blob_error_enum_t capture_and_convert(
         return BLOB_ERR_TRIGGER_SEND_FAILED;
     }
 
-    // Build and write the header now, after the trigger. Safe: the DMA buffer holds ~1.4 s of
-    // camera data before anything can be lost, and it's only read once the header is written, so
-    // the header is still the first line of the .img.
+    // Build and write the rest of the header now, after the trigger. Safe: the block is already
+    // allocated, so this is a copy into littlefs's RAM cache; the DMA buffer holds ~1.4 s of camera
+    // data; and the buffer is only read once the header is written, so the header stays the first
+    // line of the .img.
     char header_buf[HEADER_BUF_LEN];
     response_writer_t header_w = { .buf = header_buf, .size = sizeof(header_buf), .pos = 0 };
     response_append(&header_w, "START_CAM:");
@@ -1338,7 +1367,7 @@ static CAM_capture_blob_error_enum_t capture_and_convert(
     const uint16_t meta_end = header_w.pos;
     response_append(&header_w, "\n");
 
-    write_to_img(&s, (const uint8_t *)header_buf, header_w.pos);
+    write_to_img(&s, (const uint8_t *)&header_buf[meta_start], header_w.pos - meta_start);
     if (s.write_errors > 0) {
         CAMERA_set_expecting_data(0);
         lfs_file_close(&LFS_filesystem, &img_file);
@@ -1424,9 +1453,11 @@ static CAM_capture_blob_error_enum_t capture_and_convert(
     response_append(
         &w,
         ",\"capture\":{\"end_reason\":\"%s\",\"rx_bytes\":%lu,\"written\":%lu,\"write_errs\":%lu,"
-        "\"close_err\":%ld,\"first_data_ms\":%lu,\"duration_ms\":%lu,\"dma_restarts\":%u}",
+        "\"close_err\":%ld,\"first_data_ms\":%lu,\"duration_ms\":%lu,\"dma_restarts\":%u,"
+        "\"prealloc_ms\":%lu,\"max_write_ms\":%lu}",
         capture_end_reason_str(s.end_reason), s.rx_bytes, s.bytes_written, s.write_errors,
-        (close_result < 0) ? close_result : 0, s.first_data_ms, s.duration_ms, s.dma_restarts
+        (close_result < 0) ? close_result : 0, s.first_data_ms, s.duration_ms, s.dma_restarts,
+        s.prealloc_ms, s.max_write_ms
     );
 
     response_append(
