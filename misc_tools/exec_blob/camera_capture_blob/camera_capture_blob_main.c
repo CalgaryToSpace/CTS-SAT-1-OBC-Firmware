@@ -17,7 +17,7 @@
 //   - "on": always leave it on. "off": always turn it off.
 //   On errors before/while triggering the capture, the camera is always turned off.
 // - keep_img (default "false"): "true" keeps the raw .img file. "false" deletes it after a fully
-//   successful run ("result":"OK" and no bad lines). On any problem, the .img is kept regardless.
+//   successful run ("result":"OK" and "complete":true). On any problem, the .img is kept regardless.
 //
 // Usage Example:
 // After uplinking the blob as "blobs/camera_capture_v3.blob", run:
@@ -39,19 +39,25 @@
 // Response Format (JSON):
 // {"action":"camera_capture_v3","result":"OK","img":"<path>","jpg":"<path>","cam_setup":"ran"|"skipped",
 //  "power_after":"auto"|"on"|"off","capture_pending":true|false,"setup_first":true|false,"cam_left_on":true|false,
-//  "img_deleted":true|false,"meta":{<same as .img header>},
-//  "capture":{"end_reason":"idle","rx_bytes":N,"written":N,"write_errs":N,"close_err":N,
+//  "img_deleted":true|false,"meta":{<same as .img header>},"cam_telemetry":{<see below>}|null,
+//  "capture":{"end_reason":"telemetry_received","rx_bytes":N,"written":N,"write_errs":N,"close_err":N,
 //    "first_data_ms":N,"duration_ms":N,"dma_restarts":N},
 //  "jpg_result":{"err":0,"bytes":N,"sentences":N,"first":N,"last":N,"total_field":N,"gaps":N,
-//    "missing":N,"bad_lines":N,"exif":true,"convert_ms":N,"timed_out":false,
-//    "face":"<64 hex chars>"|null}}
+//    "missing":N,"bad_lines":N,"exif":true,"convert_ms":N,"timed_out":false,"complete":true}}
 // - If the conversion takes over CONVERT_MAX_DURATION_MS, it stops there: "timed_out" is true, the
 //   .jpg is partial (bottom of the image missing), and "result" is "JPG_CONVERT_TIMEOUT". The .img
 //   is complete, so it can still be downlinked.
+// - "cam_telemetry" is the camera's telemetry sentence (the "@FACE" line sent after the image), decoded:
+//   {"sentences":N,"sync_tries":N,"jpeg_bytes":N,"in_mV":N,"in_mA":N,"core_mV":N,"core_mA":N,
+//    "baud":N|null,"fw":"7.0"}
+//   null if it wasn't received intact. "baud" is in bps (null for an unknown code).
+// - "complete" is true when the .jpg holds exactly the JPEG the camera says it sent: "cam_telemetry"
+//   received, sentences 0 to cam_telemetry.sentences-1 all present with no gaps or bad lines, and
+//   the data matches cam_telemetry.jpeg_bytes. The camera's padding after the JPEG's end is then trimmed off.
 //
 // Header Format (first line of the .img file):
 // START_CAM:{"blob":"camera_capture_v3","lighting":"d","epoch_ms":N,"sync_src":"G",
-//  "sec_since_sync":N|null,"pre_capture_ms":N,"adcs":{"ok":true,"ctrl_mode":N,"est_mode":N,"rpy_deg":[F,F,F],
+//  "sec_since_sync":N|null,"pre_capture_ms":N,"adcs":{"ctrl_mode":N,"est_mode":N,"rpy_deg":[F,F,F],
 //  "target":{"lon_deg":F,"lat_deg":F,"alt_m":F},
 //  "css":{"zenith":N,"nadir":N,"normal":N,"anti_normal":N,"mpi":[N,N],"antenna":[N,N]}}}
 // - "epoch_ms" and "sec_since_sync" are read right before the header is written, just
@@ -59,7 +65,7 @@
 // - "pre_capture_ms" is the time from the start of this blob's code to when "epoch_ms" is read
 //   (camera setup, if run, + file open + ADCS queries). Excludes loading the blob from the filesystem.
 // - "target" is only present when ctrl_mode is a target-tracking mode (7 or 15).
-// - If the ADCS doesn't respond: "adcs":{"ok":false,"err":N}.
+// - If the ADCS doesn't respond: "adcs":{"ok":false,"err":N}. ("ok" is only present then.)
 // - If only the attitude/target/CSS query fails: "att_err":N / "target":{"err":N} / "css_err":N.
 // - "css" is the raw Coarse Sun Sensor values (0-255), keyed by face name:
 //   "zenith" = CSS5 (Sun/Zenith face, CTS +Y), "nadir" = CSS7 (Boom/Nadir face, CTS -Y),
@@ -69,10 +75,12 @@
 //   CSS8 (dead) and CSS10 (not fitted) are left out.
 //
 // EXIF Metadata (APP1 segment in the .jpg, inserted right after the SOI marker):
-// - Make: "CalgaryToSpace", Model: "FrontierSat (CTS-SAT-1)", Software: "camera_capture_v3"
+// - Make: "CalgaryToSpace", Model: "FrontierSat (CTS-SAT-1) piCAM", Software: "camera_capture_v3"
 // - DateTime and DateTimeOriginal: the capture time (UTC, from "epoch_ms"), with
 //   OffsetTimeOriginal "+00:00". The full-ms time is in the description's "epoch_ms".
-// - ImageDescription: the full metadata JSON (same as the .img header).
+// - ImageDescription: the full metadata JSON (the .img header), with the decoded camera telemetry
+//   (same as in the response, or null) added as its last key:
+//   {<.img header fields>,"cam_telemetry":{...}}.
 // "exif" in the response is false if the start of the JPEG (SOI marker) wasn't found (e.g., the
 // first sentence was lost), in which case the .jpg is written without EXIF.
 // 
@@ -82,9 +90,10 @@
 //     current time/time-since-sync.
 //  2. Writes that metadata as a JSON header line in the .img file: `START_CAM:{...}\n`.
 //  3. Captures the image (raw camera ASCII sentences) into the .img file, using:
+//      - the nominal exit: the camera's final "@FACE" telemetry sentence arriving in full,
 //      - a first-data timeout (trigger -> first sentence): FIRST_DATA_TIMEOUT_MS,
-//      - a true inter-byte idle timeout (via the DMA's remaining-bytes counter), which is the nominal
-//        exit condition: IDLE_TIMEOUT_MS,
+//      - a true inter-byte idle timeout (via the DMA's remaining-bytes counter), as a fallback if
+//        the "@FACE" sentence is lost: IDLE_TIMEOUT_MS,
 //      - a max duration (with the watchdog petted throughout): MAX_DURATION_MS,
 //      - automatic restart of the RX DMA if a UART error aborts it.
 //  4. Converts the .img to a .jpg (if the filename ends in ".img", it's replaced with ".jpg";
@@ -95,7 +104,11 @@
 //
 // Camera Data Format (each "sentence" is 67 bytes):
 //   '@' + 4 hex (sentence number) + 4 hex (total sentences) + 56 hex (28 JPEG bytes) + "\r\n"
-// The final sentence starts with "@FACE" and holds camera telemetry (not JPEG data).
+// The final sentence starts with "@FACE" and holds camera telemetry (not JPEG data):
+//   '@' + "FACE" + 4 hex (image sentence count) + 2 hex (sync tries) + 6 hex (JPEG bytes) +
+//   32 chars (stuffing) + "00" + 2 hex (input V, x20 mV) + 2 hex (input mA) + 2 hex (core V, x20 mV)
+//   + 2 hex (core mA) + "00" + 1 char (unused) + 1 hex (baud code) + 2 hex (FW version, 0x70 = v7.0).
+//   Source: the piCAM datasheet (Rev. A).
 //
 // Errors before the capture starts (e.g., bad args, LFS not mounted) respond with only
 // "camera_capture_v3 error: <ERROR_NAME>" (see CAM_capture_blob_error_enum_t). Once the capture has
@@ -147,6 +160,7 @@ static const char *BLOB_NAME = "camera_capture_v3";
 #define CONVERT_SENTENCES_PER_WRITE 8
 
 #define HEADER_BUF_LEN 512
+#define FACE_JSON_BUF_LEN 192 // Decoded "@FACE" telemetry JSON. Uses at most ~150 bytes.
 
 #define EXIF_MAKE "CalgaryToSpace"
 #define EXIF_MODEL "FrontierSat (CTS-SAT-1) piCAM"
@@ -384,7 +398,7 @@ static void append_adcs_json(response_writer_t *w) {
     }
 
     response_append(
-        w, "{\"ok\":true,\"ctrl_mode\":%u,\"est_mode\":%u",
+        w, "{\"ctrl_mode\":%u,\"est_mode\":%u", // "ok":true is implied by these fields.
         (unsigned int)state.control_mode, (unsigned int)state.estimation_mode
     );
 
@@ -487,6 +501,7 @@ static void build_meta_json(
 // ==================== Capture ====================
 
 typedef enum {
+    CAPTURE_END_FACE, // Nominal: the final "@FACE" sentence arrived.
     CAPTURE_END_IDLE,
     CAPTURE_END_MAX_DURATION,
     CAPTURE_END_NO_DATA,
@@ -496,6 +511,7 @@ typedef enum {
 
 static const char *capture_end_reason_str(capture_end_reason_t reason) {
     switch (reason) {
+        case CAPTURE_END_FACE: return "telemetry_received";
         case CAPTURE_END_IDLE: return "idle";
         case CAPTURE_END_MAX_DURATION: return "max_duration";
         case CAPTURE_END_NO_DATA: return "no_data";
@@ -515,6 +531,11 @@ typedef struct {
     uint8_t dma_restarts;
     uint8_t next_half; // Which half (1 or 2) is next in the stream, so halves are written in order.
     capture_end_reason_t end_reason;
+
+    // Line being received (from '@', without "\r\n"), to spot the final "@FACE" sentence.
+    char rx_line[CAM_LINE_LEN];
+    uint8_t rx_line_len; // Over CAM_LINE_LEN once the line is too long (never matches).
+    bool face_received; // rx_line holds a full "@FACE" line.
 } capture_state_t;
 
 static void write_to_img(capture_state_t *s, const volatile uint8_t *data, uint32_t len) {
@@ -582,10 +603,55 @@ static void reset_camera_dma_buffers(void) {
     CAMERA_uart_half_2_state = CAM_STATE_IDLE;
 }
 
+/// @brief Read a received byte from the DMA buffer.
+/// @note When a half fills, the ISR copies it to its pending buffer, then zeros it. The camera
+///     only sends ASCII, so a 0x00 means the byte has already moved to the pending buffer.
+static char read_rx_byte(uint16_t pos) {
+    const uint8_t b = UART_camera_dma_buffer[pos];
+    if (b != 0) return (char)b;
+    const uint16_t half_len = UART_camera_dma_buffer_len_half;
+    return (char)((pos < half_len)
+        ? UART_camera_pending_fs_write_half_1_buf[pos]
+        : UART_camera_pending_fs_write_half_2_buf[pos - half_len]);
+}
+
+/// @brief Feed one received byte to the "@FACE" line detector.
+static void feed_face_detector(capture_state_t *s, char ch) {
+    if (ch == '\r') return;
+    if (ch == '\n') {
+        if (s->rx_line_len == CAM_LINE_LEN && memcmp(s->rx_line, "@FACE", 5) == 0) {
+            s->face_received = true;
+        }
+        s->rx_line_len = 0;
+        return;
+    }
+    if (ch == '@') s->rx_line_len = 0;
+    if (s->rx_line_len < CAM_LINE_LEN) s->rx_line[s->rx_line_len++] = ch;
+    else s->rx_line_len = CAM_LINE_LEN + 1;
+}
+
+/// @brief Count the bytes the DMA received since `*last_cndtr`, and feed them to the "@FACE" detector.
+/// @return Whether any bytes arrived.
+static bool take_new_rx_bytes(capture_state_t *s, uint32_t *last_cndtr) {
+    const uint32_t dma_len = UART_camera_dma_buffer_len;
+    // The DMA's remaining-bytes counter counts down, then wraps back to dma_len.
+    const uint32_t cndtr = hdma_uart4_rx.Instance->CNDTR;
+    if (cndtr == *last_cndtr) return false;
+
+    const uint32_t count = (cndtr < *last_cndtr) ? (*last_cndtr - cndtr) : (*last_cndtr + dma_len - cndtr);
+    uint32_t pos = dma_len - *last_cndtr; // Index of the first new byte.
+    for (uint32_t i = 0; i < count; i++) {
+        if (pos >= dma_len) pos = 0;
+        feed_face_detector(s, read_rx_byte(pos++));
+    }
+    s->rx_bytes += count;
+    *last_cndtr = cndtr;
+    return true;
+}
+
 /// @brief Receive the image into `s->img_file`. The DMA must already be started.
 static void receive_image(capture_state_t *s) {
     blob_dma_channel_t *const dma = hdma_uart4_rx.Instance;
-    const uint32_t dma_len = UART_camera_dma_buffer_len;
 
     const uint32_t start_ms = uptime_ms();
     uint32_t last_activity_ms = start_ms;
@@ -598,18 +664,21 @@ static void receive_image(capture_state_t *s) {
 
         const uint32_t now_ms = uptime_ms();
 
-        // Count received bytes via the DMA's remaining-bytes counter (counts down, then wraps).
-        // This is a true inter-byte activity check, unlike the per-half-buffer ISR timestamps.
-        const uint32_t cndtr = dma->CNDTR;
-        if (cndtr != last_cndtr) {
-            s->rx_bytes += (cndtr < last_cndtr) ? (last_cndtr - cndtr) : (last_cndtr + dma_len - cndtr);
-            last_cndtr = cndtr;
+        // A true inter-byte activity check, unlike the per-half-buffer ISR timestamps.
+        if (take_new_rx_bytes(s, &last_cndtr)) {
             last_activity_ms = now_ms;
 
             if (!data_started && s->rx_bytes >= FIRST_DATA_MIN_BYTES) {
                 data_started = true;
                 s->first_data_ms = now_ms - start_ms;
             }
+        }
+
+        // The camera sends nothing after the "@FACE" sentence, so there's no need to wait out the
+        // idle timeout.
+        if (s->face_received) {
+            s->end_reason = CAPTURE_END_FACE;
+            break;
         }
 
         // A UART error (e.g., overrun) aborts the DMA, and the firmware doesn't restart it.
@@ -622,6 +691,7 @@ static void receive_image(capture_state_t *s) {
             write_partial_dma_half(s);
             reset_camera_dma_buffers();
             s->next_half = 1;
+            s->rx_line_len = 0; // Bytes were lost mid-line.
             s->dma_restarts++;
 
             if (CAMERA_set_expecting_data(1) != 0) {
@@ -644,7 +714,7 @@ static void receive_image(capture_state_t *s) {
             break;
         }
         if (data_started && (now_ms - last_activity_ms > IDLE_TIMEOUT_MS)) {
-            s->end_reason = CAPTURE_END_IDLE; // Nominal exit.
+            s->end_reason = CAPTURE_END_IDLE; // Fallback if the "@FACE" sentence was lost.
             break;
         }
 
@@ -654,10 +724,7 @@ static void receive_image(capture_state_t *s) {
     CAMERA_set_expecting_data(0);
 
     // Count anything that arrived since the last poll.
-    const uint32_t cndtr = dma->CNDTR;
-    if (cndtr != last_cndtr) {
-        s->rx_bytes += (cndtr < last_cndtr) ? (last_cndtr - cndtr) : (last_cndtr + dma_len - cndtr);
-    }
+    take_new_rx_bytes(s, &last_cndtr);
 
     // A half may have completed after the last flush.
     flush_pending_halves(s);
@@ -671,7 +738,7 @@ static void receive_image(capture_state_t *s) {
 
 // Layout of the EXIF APP1 segment built here (TIFF offsets are relative to the TIFF header):
 //   FF E1 <len:2> "Exif\0\0" | TIFF header (8) | IFD0 (6 entries) | Exif sub-IFD (2 entries) |
-//   string data | ImageDescription (written separately, straight from the metadata JSON)
+//   string data | ImageDescription (written separately: the metadata JSON with "cam_telemetry" added)
 // All multi-byte values are big-endian ("MM").
 #define EXIF_TIFF_START 10 // After the APP1 marker (2), length (2), and "Exif\0\0" (6).
 #define EXIF_TYPE_ASCII 2
@@ -681,7 +748,7 @@ static void receive_image(capture_state_t *s) {
 #define EXIF_SUB_IFD_ENTRY_COUNT 2
 #define EXIF_SUB_IFD_OFFSET (8 + EXIF_IFD_SIZE(EXIF_IFD0_ENTRY_COUNT))
 #define EXIF_DATA_OFFSET (EXIF_SUB_IFD_OFFSET + EXIF_IFD_SIZE(EXIF_SUB_IFD_ENTRY_COUNT))
-#define EXIF_PREFIX_BUF_LEN 256 // Uses ~234 bytes.
+#define EXIF_PREFIX_BUF_LEN 256 // Uses ~238 bytes.
 
 typedef struct {
     uint8_t *tiff; // Start of the TIFF header.
@@ -749,7 +816,9 @@ static void format_exif_datetime(uint64_t epoch_ms, char out[20]) {
 ///     written right after the returned bytes.
 /// @param desc_len Length of the ImageDescription string, including its null terminator.
 /// @return Number of bytes written to `buf`.
-static uint16_t build_exif_prefix(uint8_t buf[EXIF_PREFIX_BUF_LEN], uint64_t epoch_ms, uint16_t desc_len) {
+static uint16_t build_exif_prefix(
+    uint8_t buf[EXIF_PREFIX_BUF_LEN], uint64_t epoch_ms, uint16_t desc_len
+) {
     char datetime[20];
     format_exif_datetime(epoch_ms, datetime);
 
@@ -784,6 +853,87 @@ static uint16_t build_exif_prefix(uint8_t buf[EXIF_PREFIX_BUF_LEN], uint64_t epo
 }
 
 
+// ==================== FACE Telemetry ====================
+
+static int8_t hex_char_value(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+
+/// @brief Parse `len` hex chars into `*out`.
+/// @return false if any char isn't hex.
+static bool parse_hex(const char *str, uint8_t len, uint32_t *out) {
+    uint32_t value = 0;
+    for (uint8_t i = 0; i < len; i++) {
+        const int8_t digit = hex_char_value(str[i]);
+        if (digit < 0) return false;
+        value = (value << 4) | (uint32_t)digit;
+    }
+    *out = value;
+    return true;
+}
+
+/// @brief The camera's "@FACE" telemetry sentence, decoded (see "Camera Data Format" at the top).
+typedef struct {
+    uint32_t sentences; // Number of image sentences (numbered 0 to sentences-1).
+    uint32_t sync_tries;
+    uint32_t jpeg_bytes; // Exact JPEG size (the last sentence is padded past it).
+    uint32_t in_v_raw; // x20 mV.
+    uint32_t in_ma;
+    uint32_t core_v_raw; // x20 mV.
+    uint32_t core_ma;
+    uint32_t baud_code;
+    uint32_t fw; // 0x70 = v7.0.
+} cam_face_t;
+
+/// @brief Decode a full "@FACE" line (CAM_LINE_LEN chars, without "\r\n").
+/// @return false if any field isn't hex, or a fixed "00" separator doesn't match (misaligned line).
+static bool parse_face_line(const char line[CAM_LINE_LEN], cam_face_t *f) {
+    return memcmp(line, "@FACE", 5) == 0
+        && parse_hex(&line[5], 4, &f->sentences)
+        && parse_hex(&line[9], 2, &f->sync_tries)
+        && parse_hex(&line[11], 6, &f->jpeg_bytes)
+        // line[17..48] is stuffing.
+        && memcmp(&line[49], "00", 2) == 0
+        && parse_hex(&line[51], 2, &f->in_v_raw)
+        && parse_hex(&line[53], 2, &f->in_ma)
+        && parse_hex(&line[55], 2, &f->core_v_raw)
+        && parse_hex(&line[57], 2, &f->core_ma)
+        && memcmp(&line[59], "00", 2) == 0
+        // line[61] is unused.
+        && parse_hex(&line[62], 1, &f->baud_code)
+        && parse_hex(&line[63], 2, &f->fw);
+}
+
+/// @brief Write the decoded "@FACE" telemetry as JSON, or "null" if `f` is NULL.
+static void build_face_json(const cam_face_t *f, char buf[FACE_JSON_BUF_LEN]) {
+    response_writer_t w = { .buf = buf, .size = FACE_JSON_BUF_LEN, .pos = 0 };
+    buf[0] = '\0';
+    if (f == NULL) {
+        response_append(&w, "null");
+        return;
+    }
+    response_append(
+        &w,
+        "{\"sentences\":%lu,\"sync_tries\":%lu,\"jpeg_bytes\":%lu,\"in_mV\":%lu,\"in_mA\":%lu,"
+        "\"core_mV\":%lu,\"core_mA\":%lu,\"baud\":",
+        f->sentences, f->sync_tries, f->jpeg_bytes, f->in_v_raw * 20, f->in_ma,
+        f->core_v_raw * 20, f->core_ma
+    );
+    // Baud codes, from the piCAM datasheet.
+    static const uint32_t bauds[] = { 1200, 2400, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600 };
+    if (f->baud_code < sizeof(bauds) / sizeof(bauds[0])) {
+        response_append(&w, "%lu", bauds[f->baud_code]);
+    }
+    else {
+        response_append(&w, "null");
+    }
+    response_append(&w, ",\"fw\":\"%lu.%lu\"}", f->fw >> 4, f->fw & 0xF);
+}
+
+
 // ==================== JPG Conversion ====================
 
 typedef struct {
@@ -799,25 +949,39 @@ typedef struct {
     uint16_t total_field; // "Total sentences" field from the last valid sentence.
     uint32_t convert_ms; // Duration of the conversion (0 if it didn't run).
     bool timed_out; // Conversion stopped at CONVERT_MAX_DURATION_MS (.jpg is partial).
-    bool face_found;
-    char face_hex[CAM_LINE_LEN]; // 64 hex chars + null.
+    const cam_face_t *face; // From the capture, for the completeness check. NULL if not received.
     uint8_t out_buf[CAM_SENTENCE_DATA_BYTES * CONVERT_SENTENCES_PER_WRITE];
     uint16_t out_len;
 
     // EXIF segment, inserted into the first flush (see flush_jpg_out()).
     const uint8_t *exif_prefix;
     uint16_t exif_prefix_len;
-    const char *exif_desc;
-    uint16_t exif_desc_len; // Including the null terminator.
+    const char *exif_meta; // Metadata JSON object (the .img header), ending in '}'.
+    uint16_t exif_meta_len; // Excluding the null terminator.
+    const char *exif_face; // FACE telemetry JSON, or "null".
     bool exif_checked; // True once the first flush has happened.
     bool exif_written;
 } convert_state_t;
 
-static int8_t hex_char_value(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    return -1;
+/// @brief Whether every image sentence the "@FACE" telemetry announced was converted, in order,
+///     with nothing bad, and the data matches its JPEG size (up to the last sentence's padding).
+static bool jpeg_data_complete(const convert_state_t *c) {
+    const cam_face_t *f = c->face;
+    if (f == NULL || c->timed_out || c->bad_lines != 0 || c->gaps != 0 || c->first_num != 0) {
+        return false;
+    }
+    // No gaps and starting at 0, so the right count means sentences 0 to f->sentences-1.
+    if (c->sentences != f->sentences) return false;
+    const uint32_t decoded = c->sentences * CAM_SENTENCE_DATA_BYTES;
+    return decoded >= f->jpeg_bytes && decoded - f->jpeg_bytes < CAM_SENTENCE_DATA_BYTES;
+}
+
+#define EXIF_FACE_KEY ",\"cam_telemetry\":"
+
+/// @brief Length of the ImageDescription: the metadata JSON without its closing '}', then
+///     ,"cam_telemetry":<FACE JSON>}, then the null terminator.
+static uint16_t exif_desc_len(const convert_state_t *c) {
+    return (c->exif_meta_len - 1) + strlen(EXIF_FACE_KEY) + strlen(c->exif_face) + 2;
 }
 
 static void jpg_write(convert_state_t *c, const void *data, uint32_t len) {
@@ -843,7 +1007,11 @@ static void flush_jpg_out(convert_state_t *c) {
         if (c->out_len >= 2 && c->out_buf[0] == 0xFF && c->out_buf[1] == 0xD8) {
             jpg_write(c, c->out_buf, 2);
             jpg_write(c, c->exif_prefix, c->exif_prefix_len);
-            jpg_write(c, c->exif_desc, c->exif_desc_len);
+            // ImageDescription (see exif_desc_len()).
+            jpg_write(c, c->exif_meta, c->exif_meta_len - 1);
+            jpg_write(c, EXIF_FACE_KEY, strlen(EXIF_FACE_KEY));
+            jpg_write(c, c->exif_face, strlen(c->exif_face));
+            jpg_write(c, "}", 2); // Including the null terminator.
             c->exif_written = (c->err == 0);
             start = 2;
         }
@@ -852,7 +1020,8 @@ static void flush_jpg_out(convert_state_t *c) {
     c->out_len = 0;
 }
 
-/// @brief Handle one complete line (without "\r\n").
+/// @brief Handle one complete line (without "\r\n"). Only lines starting with '@' count: the
+///     header line (often longer than the line buffer) is skipped, never counted as bad.
 static void process_line(convert_state_t *c, const char *line, uint8_t len) {
     if (len == 0 || line[0] != '@') {
         return; // The header line, or junk between sentences.
@@ -863,10 +1032,7 @@ static void process_line(convert_state_t *c, const char *line, uint8_t len) {
     }
 
     if (memcmp(&line[1], "FACE", 4) == 0) {
-        c->face_found = true;
-        memcpy(c->face_hex, &line[1], CAM_LINE_LEN - 1);
-        c->face_hex[CAM_LINE_LEN - 1] = '\0';
-        return;
+        return; // Telemetry, not JPEG data (already decoded during the capture).
     }
 
     // Validate all hex chars before writing anything.
@@ -924,8 +1090,7 @@ static int32_t convert_img_to_jpg(const char *img_path, const char *jpg_path, co
 
     uint8_t read_buf[CONVERT_READ_BUF_LEN];
     char line[CAM_LINE_BUF_LEN];
-    uint8_t line_len = 0;
-    bool line_overflow = false;
+    uint8_t line_len = 0; // Stops at sizeof(line), so an over-long line never has CAM_LINE_LEN.
 
     while (1) {
         pet_watchdog_if_due();
@@ -951,21 +1116,23 @@ static int32_t convert_img_to_jpg(const char *img_path, const char *jpg_path, co
             if (ch == '@' || ch == '\r' || ch == '\n') {
                 // A '@' mid-line means bytes were dropped (e.g., the "\r\n"): end the line there,
                 // so the next sentence still parses.
-                if (line_overflow) c->bad_lines++;
-                else process_line(c, line, line_len);
+                process_line(c, line, line_len);
                 line_len = 0;
-                line_overflow = false;
                 if (ch != '@') continue;
             }
             if (line_len < sizeof(line)) line[line_len++] = ch;
-            else line_overflow = true;
         }
     }
 
     // Last line, in case the file doesn't end with "\r\n". (After a timeout, it's just cut off.)
     if (result == 0 && !c->timed_out) {
-        if (line_overflow) c->bad_lines++;
-        else process_line(c, line, line_len);
+        process_line(c, line, line_len);
+    }
+
+    // Drop the camera's padding after the end of the JPEG. It's all in the last sentence, which is
+    // still in out_buf (a sentence is always appended after a flush), so out_len > the padding.
+    if (result == 0 && jpeg_data_complete(c)) {
+        c->out_len -= c->sentences * CAM_SENTENCE_DATA_BYTES - c->face->jpeg_bytes;
     }
 
     flush_jpg_out(c);
@@ -1185,21 +1352,30 @@ static CAM_capture_blob_error_enum_t capture_and_convert(
 
     const int32_t close_result = lfs_file_close(&LFS_filesystem, &img_file);
 
-    // Convert to JPG, with the metadata JSON (null-terminated in place) as the EXIF description.
+    cam_face_t face;
+    const bool face_ok = s.face_received && parse_face_line(s.rx_line, &face);
+    char face_json[FACE_JSON_BUF_LEN];
+    build_face_json(face_ok ? &face : NULL, face_json);
+
+    // Convert to JPG, with the metadata JSON (null-terminated in place) as the EXIF description,
+    // with the FACE telemetry JSON added as its "cam_telemetry" key.
     header_buf[meta_end] = '\0';
     uint8_t exif_prefix[EXIF_PREFIX_BUF_LEN];
     convert_state_t c = {
         .first_num = -1,
         .last_num = -1,
+        .face = face_ok ? &face : NULL,
         .exif_prefix = exif_prefix,
-        .exif_desc = &header_buf[meta_start],
-        .exif_desc_len = meta_end - meta_start + 1,
+        .exif_meta = &header_buf[meta_start],
+        .exif_meta_len = meta_end - meta_start,
+        .exif_face = face_json,
     };
-    c.exif_prefix_len = build_exif_prefix(exif_prefix, epoch_ms, c.exif_desc_len);
+    c.exif_prefix_len = build_exif_prefix(exif_prefix, epoch_ms, exif_desc_len(&c));
     int32_t convert_result = 0;
     if (close_result >= 0) {
         convert_result = convert_img_to_jpg(img_path, jpg_path, &c);
     }
+    const bool complete = (close_result >= 0) && (convert_result == 0) && jpeg_data_complete(&c);
 
     CAM_capture_blob_error_enum_t result = BLOB_ERR_OK;
     if (close_result < 0) {
@@ -1217,7 +1393,7 @@ static CAM_capture_blob_error_enum_t capture_and_convert(
 
     // Only delete the .img when the .jpg is known-good: on any problem, the raw data may be needed.
     bool img_deleted = false;
-    if (!keep_img && result == BLOB_ERR_OK && c.bad_lines == 0) {
+    if (!keep_img && result == BLOB_ERR_OK && complete) {
         img_deleted = (lfs_remove(&LFS_filesystem, img_path) >= 0);
     }
 
@@ -1234,7 +1410,7 @@ static CAM_capture_blob_error_enum_t capture_and_convert(
         img_deleted ? "true" : "false"
     );
 
-    response_append(&w, ",\"meta\":%s", &header_buf[meta_start]);
+    response_append(&w, ",\"meta\":%s,\"cam_telemetry\":%s", &header_buf[meta_start], face_json);
 
     response_append(
         &w,
@@ -1248,17 +1424,11 @@ static CAM_capture_blob_error_enum_t capture_and_convert(
         &w,
         ",\"jpg_result\":{\"err\":%ld,\"bytes\":%lu,\"sentences\":%lu,\"first\":%ld,\"last\":%ld,"
         "\"total_field\":%u,\"gaps\":%lu,\"missing\":%lu,\"bad_lines\":%lu,\"exif\":%s,"
-        "\"convert_ms\":%lu,\"timed_out\":%s,\"face\":",
+        "\"convert_ms\":%lu,\"timed_out\":%s,\"complete\":%s}}",
         convert_result, c.jpg_bytes, c.sentences, c.first_num, c.last_num,
         c.total_field, c.gaps, c.missing, c.bad_lines, c.exif_written ? "true" : "false",
-        c.convert_ms, c.timed_out ? "true" : "false"
+        c.convert_ms, c.timed_out ? "true" : "false", complete ? "true" : "false"
     );
-    if (c.face_found) {
-        response_append(&w, "\"%s\"}}", c.face_hex);
-    }
-    else {
-        response_append(&w, "null}}");
-    }
 
     return result;
 }
