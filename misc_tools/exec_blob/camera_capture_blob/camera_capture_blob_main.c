@@ -15,7 +15,8 @@
 //     exec_blob_from_fs of any camera_capture blob version) are pending in the agenda, unless a
 //     camera_setup is scheduled to run before the next one (it powers the camera on itself); else off.
 //   - "on": always leave it on. "off": always turn it off.
-//   On errors before/while triggering the capture, the camera is always turned off.
+//   On errors before/while triggering the capture (or writing the .img header right after the
+//   trigger), the camera is always turned off.
 // - keep_img (default "false"): "true" keeps the raw .img file. "false" deletes it after a fully
 //   successful run ("result":"OK" and "complete":true). On any problem, the .img is kept regardless.
 //
@@ -60,10 +61,12 @@
 //  "sec_since_sync":N|null,"pre_capture_ms":N,"adcs":{"ctrl_mode":N,"est_mode":N,"rpy_deg":[F,F,F],
 //  "target":{"lon_deg":F,"lat_deg":F,"alt_m":F},
 //  "css":{"zenith":N,"nadir":N,"normal":N,"anti_normal":N,"mpi":[N,N],"antenna":[N,N]}}}
-// - "epoch_ms" and "sec_since_sync" are read right before the header is written, just
-//   before the capture trigger is sent to the camera (which is when the camera takes the picture).
+// - "epoch_ms" (and "sec_since_sync") is the capture time: read immediately before the capture
+//   trigger is sent to the camera (which is when the camera takes the picture). Everything slow
+//   (ADCS queries, DMA setup) runs before it, and the header is written after the trigger.
 // - "pre_capture_ms" is the time from the start of this blob's code to when "epoch_ms" is read
-//   (camera setup, if run, + file open + ADCS queries). Excludes loading the blob from the filesystem.
+//   (camera setup, if run, + file open + ADCS queries + DMA start). Excludes loading the blob from
+//   the filesystem.
 // - "target" is only present when ctrl_mode is a target-tracking mode (7 or 15).
 // - If the ADCS doesn't respond: "adcs":{"ok":false,"err":N}. ("ok" is only present then.)
 // - If only the attitude/target/CSS query fails: "att_err":N / "target":{"err":N} / "css_err":N.
@@ -86,8 +89,8 @@
 // 
 // This blob does the following:
 //  1. Right before the capture, queries the ADCS (control mode, estimation mode, estimated attitude
-//     angles, and the tracking target if in a target-tracking control mode), then reads the
-//     current time/time-since-sync.
+//     angles, and the tracking target if in a target-tracking control mode), starts the RX DMA,
+//     then reads the current time immediately before sending the capture trigger.
 //  2. Writes that metadata as a JSON header line in the .img file: `START_CAM:{...}\n`.
 //  3. Captures the image (raw camera ASCII sentences) into the .img file, using:
 //      - the nominal exit: the camera's final "@FACE" telemetry sentence arriving in full,
@@ -110,7 +113,7 @@
 //   + 2 hex (core mA) + "00" + 1 char (unused) + 1 hex (baud code) + 2 hex (FW version, 0x70 = v7.0).
 //   Source: the piCAM datasheet (Rev. A).
 //
-// Errors before the capture starts (e.g., bad args, LFS not mounted) respond with only
+// Errors before the capture starts (e.g., bad args, LFS not mounted, header write) respond with only
 // "camera_capture_v3 error: <ERROR_NAME>" (see CAM_capture_blob_error_enum_t). Once the capture has
 // run, the full JSON response is always sent, with the error name in "result".
 
@@ -461,19 +464,15 @@ static void append_adcs_json(response_writer_t *w) {
 }
 
 /// @brief Build the metadata JSON object (no prefix, no newline) into `w`.
-/// @note The ADCS is queried first, so that the time is read as close to the trigger as possible.
 /// @param blob_start_uptime_ms Uptime when blob_main() started (for "pre_capture_ms").
+/// @param trigger_uptime_ms Uptime read right before the capture trigger was sent.
+/// @param adcs_json The ADCS JSON object (queried before the trigger).
 /// @param[out] epoch_ms_out The "epoch_ms" written to the JSON (for the EXIF timestamp).
 static void build_meta_json(
-    response_writer_t *w, char lighting_mode, uint32_t blob_start_uptime_ms, uint64_t *epoch_ms_out
+    response_writer_t *w, char lighting_mode, uint32_t blob_start_uptime_ms,
+    uint32_t trigger_uptime_ms, const char *adcs_json, uint64_t *epoch_ms_out
 ) {
-    // ADCS goes into a scratch writer first, so the time can be read after it.
-    char adcs_json[320];
-    response_writer_t adcs_w = { .buf = adcs_json, .size = sizeof(adcs_json), .pos = 0 };
-    adcs_json[0] = '\0';
-    append_adcs_json(&adcs_w);
-
-    const uint32_t now_uptime_ms = uptime_ms();
+    const uint32_t now_uptime_ms = trigger_uptime_ms;
     const uint64_t epoch_ms = TIME_convert_uptime_to_unix_epoch_time_ms(now_uptime_ms);
     *epoch_ms_out = epoch_ms;
     const TIME_sync_source_enum_t sync_source = TIME_last_synchronization_source;
@@ -1300,24 +1299,12 @@ static CAM_capture_blob_error_enum_t capture_and_convert(
         .end_reason = CAPTURE_END_IDLE,
     };
 
-    // Build the header (queries the ADCS, then reads the time) right before the trigger, so the
-    // metadata is as close as possible to the moment the picture is taken.
-    char header_buf[HEADER_BUF_LEN];
-    response_writer_t header_w = { .buf = header_buf, .size = sizeof(header_buf), .pos = 0 };
-    response_append(&header_w, "START_CAM:");
-    const uint16_t meta_start = header_w.pos;
-    uint64_t epoch_ms;
-    build_meta_json(&header_w, lighting_mode, blob_start_uptime_ms, &epoch_ms);
-    const uint16_t meta_end = header_w.pos;
-    response_append(&header_w, "\n");
-
-    // Write the header (also gets the slow first write out of the way before data arrives).
-    write_to_img(&s, (const uint8_t *)header_buf, header_w.pos);
-    if (s.write_errors > 0) {
-        lfs_file_close(&LFS_filesystem, &img_file);
-        camera_power_off();
-        return BLOB_ERR_HEADER_WRITE_FAILED;
-    }
+    // Query the ADCS first (slow: up to seconds), so nothing slow runs between reading the time
+    // and sending the trigger.
+    char adcs_json[320];
+    response_writer_t adcs_w = { .buf = adcs_json, .size = sizeof(adcs_json), .pos = 0 };
+    adcs_json[0] = '\0';
+    append_adcs_json(&adcs_w);
 
     // Start the DMA *before* triggering, so no early bytes are missed.
     reset_camera_dma_buffers();
@@ -1328,13 +1315,35 @@ static CAM_capture_blob_error_enum_t capture_and_convert(
         return BLOB_ERR_DMA_START_FAILED;
     }
 
+    // The capture time: read immediately before the trigger (the camera takes the picture on it).
     const uint8_t trigger = (uint8_t)lighting_mode;
+    const uint32_t trigger_uptime_ms = uptime_ms();
     const uint8_t tx_status = (uint8_t)HAL_UART_Transmit(UART_camera_port_handle, &trigger, 1, 1000);
     if (tx_status != 0) {
         CAMERA_set_expecting_data(0);
         lfs_file_close(&LFS_filesystem, &img_file);
         camera_power_off();
         return BLOB_ERR_TRIGGER_SEND_FAILED;
+    }
+
+    // Build and write the header now, after the trigger. Safe: the DMA buffer holds ~1.4 s of
+    // camera data before anything can be lost, and it's only read once the header is written, so
+    // the header is still the first line of the .img.
+    char header_buf[HEADER_BUF_LEN];
+    response_writer_t header_w = { .buf = header_buf, .size = sizeof(header_buf), .pos = 0 };
+    response_append(&header_w, "START_CAM:");
+    const uint16_t meta_start = header_w.pos;
+    uint64_t epoch_ms;
+    build_meta_json(&header_w, lighting_mode, blob_start_uptime_ms, trigger_uptime_ms, adcs_json, &epoch_ms);
+    const uint16_t meta_end = header_w.pos;
+    response_append(&header_w, "\n");
+
+    write_to_img(&s, (const uint8_t *)header_buf, header_w.pos);
+    if (s.write_errors > 0) {
+        CAMERA_set_expecting_data(0);
+        lfs_file_close(&LFS_filesystem, &img_file);
+        camera_power_off();
+        return BLOB_ERR_HEADER_WRITE_FAILED;
     }
 
     receive_image(&s);

@@ -939,7 +939,8 @@ of complex (large) images end early. Since we're upgrading it anyway, there are 
      exec_blob_from_fs of any camera_capture blob version) are pending in the agenda, unless a
      camera_setup is scheduled to run before the next one (it powers the camera on itself); else off.
    - "on": always leave it on. "off": always turn it off.
-   On errors before/while triggering the capture, the camera is always turned off.
+   On errors before/while triggering the capture (or writing the .img header right after the
+   trigger), the camera is always turned off.
  - keep_img (default "false"): "true" keeps the raw .img file. "false" deletes it after a fully
    successful run ("result":"OK" and "complete":true). On any problem, the .img is kept regardless.
 ```
@@ -986,6 +987,7 @@ This will produce `camera/2026-11/2026-11-17_023451.jpg`. The raw
     * Feature: Optional `power_after` kwarg (`power_after=auto|on|off`). By default (`auto`), the camera is left on if more captures are pending in the agenda, saving the setup and 8 s wait on the next capture.
     * Change: The `.img` is deleted after a fully successful run (saves space). Add `keep_img=true` to keep it.
     * Feature: The header includes `"pre_capture_ms"`: time from the blob starting to the capture timestamp (camera setup, file open, ADCS queries).
+    * Fix: `"epoch_ms"` is read immediately before the capture trigger is sent (was: before the `.img` header write and DMA setup, which could make it tens to hundreds of ms early). The header is now written right after the trigger.
     * Feature: The camera's final `@FACE` telemetry sentence is decoded into `"cam_telemetry"` in the response (image sentence count, sync tries, exact JPEG size, input/core voltage (`_mV`) and current (`_mA`), baud rate, camera firmware version), and added as `"cam_telemetry"` to the metadata JSON in the `.jpg`'s EXIF ImageDescription.
     * Feature: The capture ends as soon as the `@FACE` sentence arrives (`"end_reason":"telemetry_received"`), instead of waiting out the 2 s idle timeout.
     * Feature: `"complete"` in `"jpg_result"`: true only when every sentence `@FACE` announced arrived in order and the data matches its JPEG size. The camera's padding after the end of the JPEG is then trimmed off, and only then is the `.img` deleted.
