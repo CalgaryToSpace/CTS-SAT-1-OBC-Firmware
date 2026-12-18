@@ -28,7 +28,7 @@ The following is the list of blobs which are ready-to-use on FrontierSat.
 - [`blobs/enable_ax100_uart_fifo_v1.blob`](#blobsenable_ax100_uart_fifo_v1blob)
 - [`blobs/analyze_mpi_data_v{1,2}.blob`](#blobsanalyze_mpi_data_v12blob)
 - [`blobs/adcs_tweak_config_v1.blob`](#blobsadcs_tweak_config_v1blob)
-- [`blobs/camera_capture_v2.blob`](#blobscamera_capture_v2blob)
+- [`blobs/camera_capture_v3.blob`](#blobscamera_capture_v3blob)
 
 ## `blobs/hello_world_v1.blob`
 
@@ -935,7 +935,7 @@ The response is tightly-packed JSON, like:
 ```
 
 
-## `blobs/camera_capture_v2.blob`
+## `blobs/camera_capture_v3.blob`
 
 This is a blob (executable) that replaces the "CTS1+camera_capture" telecommand ("v1").
 
@@ -945,32 +945,44 @@ of complex (large) images end early. Since we're upgrading it anyway, there are 
 ### Description
 
 ```
- Args Format: <img_file_path>;<lighting_mode>
+ Args Format: <img_file_path>;<lighting_mode>[;kwarg=val]
  - lighting_mode: single char: d (daylight), m (medium), n (night), s (solar sail contrast)
+ Supported kwargs:
+ - power_after (default "auto"): camera power after a capture runs:
+   - "auto": leave the camera on if any more captures (camera_capture telecommand, or
+     exec_blob_from_fs of any camera_capture blob version) are pending in the agenda, unless a
+     camera_setup is scheduled to run before the next one (it powers the camera on itself); else off.
+   - "on": always leave it on. "off": always turn it off.
+   On errors before/while triggering the capture (or writing the .img header right after the
+   trigger), the camera is always turned off.
+ - keep_img (default "false"): "true" keeps the raw .img file. "false" deletes it after a fully
+   successful run ("result":"OK" and "complete":true). On any problem, the .img is kept regardless.
 ```
 
 ### New Features
-1. The `.img` file is converted to a `.jpg` file (saved alongside the original).
-2. Metadata (timestamp, ADCS attitude) is written to the `.img` file as text and to the `.jpg` file as EXIF metadata.
+1. The `.img` file is converted to a `.jpg` file (saved alongside the original, which is then deleted unless `keep_img=true`).
+2. Metadata (timestamp, ADCS attitude, Coarse Sun Sensor values) is written to the `.img` file as text and to the `.jpg` file as EXIF metadata.
 
 ### Usage Example
-After uplinking the blob as "blobs/camera_capture_v2.blob", run:
+After uplinking the blob as "blobs/camera_capture_v3.blob", run:
 
 ```
-CTS1+camera_setup()!
-CTS1+exec_blob_from_fs(blobs/camera_capture_v2.blob,0,camera/2026-11/2026-11-17_023451.img;d)!
+CTS1+exec_blob_from_fs(blobs/camera_capture_v3.blob,0,camera/2026-11/2026-11-17_023451.img;d)!
 ```
 
-This will produce the following files:
-- `camera/2026-11/2026-11-17_023451.img`
-- `camera/2026-11/2026-11-17_023451.jpg`
+This will produce `camera/2026-11/2026-11-17_023451.jpg`. The raw
+`camera/2026-11/2026-11-17_023451.img` is deleted on success, unless `;keep_img=true` is added
+(it's always kept if anything went wrong; see `"img_deleted"` in the response).
 
 ### Notes
- 1. Run `CTS1+camera_setup()!` before each capture (same as v1). This blob turns the camera's EPS
-    channel off when it's done (also the same as v1).
+ 1. `CTS1+camera_setup()!` is optional. If the camera is not setup yet, this blob runs the camera
+    setup itself, then waits CAM_SETUP_WAIT_MS (8 seconds). If it's already setup, the setup procedure and delay are skipped.
  2. In the image capture example above, the `.jpg` file generated will have the filename
     `camera/2026-11/2026-11-17_023451.jpg`. The `.jpg` file is much smaller (about half the filesize),
     and is recommended for downlinking.
+ 3. To force the camera off after the capture (e.g., ignoring pending captures), add `;power_after=off`:
+    `CTS1+exec_blob_from_fs(blobs/camera_capture_v3.blob,0,camera/2026-11/2026-11-17_023451.img;d;power_after=off)!`.
+    The response's `"cam_left_on"`, `"capture_pending"` and `"setup_first"` show what happened.
 
 ### Versions
 
@@ -981,3 +993,16 @@ This will produce the following files:
     * Fix: Early timeouts caused images to be chopped off; fixed in this version.
     * Feature: The `.img` files have a header with a timestamp and ADCS attitude data.
     * Feature: The `.img` file is converted to a `.jpg` file (which has a smaller file size, and has EXIF metadata).
+* v3
+    * Safety: The `.img` to `.jpg` conversion is capped at 60 seconds.
+    * Feature: The header includes the raw Coarse Sun Sensor (CSS) values, keyed by face name.
+    * Change: Target longitude/latitude in the header have 5 decimal places (was 6).
+    * Feature: Runs the camera setup (power-on + baud rate change, then an 8 s wait) if the camera's EPS channel is off, so `CTS1+camera_setup()!` is no longer needed first.
+    * Feature: Optional `power_after` kwarg (`power_after=auto|on|off`). By default (`auto`), the camera is left on if more captures are pending in the agenda, saving the setup and 8 s wait on the next capture.
+    * Change: The `.img` is deleted after a fully successful run (saves space). Add `keep_img=true` to keep it.
+    * Feature: The header includes `"pre_capture_ms"`: time from the blob starting to the capture timestamp (camera setup, file open, allocating the `.img`'s first block, ADCS queries, DMA start).
+    * Fix: The `.img`'s first flash block is allocated and erased before the capture (with the `START_CAM:` write), not on the first camera-data write. That write could take long enough (free-block scan + erase) to overflow the ~1.4 s DMA buffer, losing the first and second half-buffers of the image. New `"prealloc_ms"` and `"max_write_ms"` in `"capture"` show the timings.
+    * Fix: `"epoch_ms"` is read immediately before the capture trigger is sent (was: before the `.img` header write and DMA setup, which could make it tens to hundreds of ms early). The header is now written right after the trigger.
+    * Feature: The camera's final `@FACE` telemetry sentence is decoded into `"cam_telemetry"` in the response (image sentence count, sync tries, exact JPEG size, input/core voltage (`_mV`) and current (`_mA`), baud rate, camera firmware version), and added as `"cam_telemetry"` to the metadata JSON in the `.jpg`'s EXIF ImageDescription.
+    * Feature: The capture ends as soon as the `@FACE` sentence arrives (`"end_reason":"telemetry_received"`), instead of waiting out the 2 s idle timeout.
+    * Feature: `"complete"` in `"jpg_result"`: true only when every sentence `@FACE` announced arrived in order and the data matches its JPEG size. The camera's padding after the end of the JPEG is then trimmed off, and only then is the `.img` deleted.
