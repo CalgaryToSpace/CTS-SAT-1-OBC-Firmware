@@ -37,7 +37,7 @@ LDFLAGS += -Wl,--just-symbols=$(FW_ELF)
 TARGET = camera_capture_blob
 
 # Name the blob is uplinked as (see docs/Mission_Operations/Blobs_List.md).
-BLOB_NAME = camera_capture_v2
+BLOB_NAME = camera_capture_v3
 
 ELF = $(BUILD_DIR)/$(TARGET).elf
 BIN = $(BUILD_DIR)/$(TARGET).bin
