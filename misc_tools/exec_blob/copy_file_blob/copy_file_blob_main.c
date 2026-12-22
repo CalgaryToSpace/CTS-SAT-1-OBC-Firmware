@@ -5,8 +5,8 @@
 // The start_offset and byte_count can both be zero to copy the whole file.
 //
 // Usage Example:
-// After uplinking the compiled output as "blobs/copy_file_v1.blob", run:
-// CTS1+exec_blob_from_fs(blobs/copy_file_v1.blob,0,obc_boot_log.jsonl;obc_boot_log.jsonl.250B;0;250)!
+// After uplinking the compiled output as "blobs/copy_file_v2.blob", run:
+// CTS1+exec_blob_from_fs(blobs/copy_file_v2.blob,0,obc_boot_log.jsonl;obc_boot_log.jsonl.250B;0;250)!
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -144,7 +144,7 @@ static int8_t copy_lfs_file_chunk(
         LOG(LOG_SEVERITY_ERROR, "Failed to get size of source file: '%s'", src_file_path);
         lfs_file_close(&LFS_filesystem, &in_file);
         lfs_file_close(&LFS_filesystem, &out_file);
-        return err;
+        return src_file_size;
     }
     if (start_offset > (uint32_t)src_file_size) {
         LOG(
