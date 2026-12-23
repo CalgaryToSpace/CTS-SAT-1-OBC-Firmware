@@ -29,6 +29,7 @@ The following is the list of blobs which are ready-to-use on FrontierSat.
 - [`blobs/analyze_mpi_data_v{1,2}.blob`](#blobsanalyze_mpi_data_v12blob)
 - [`blobs/adcs_tweak_config_v1.blob`](#blobsadcs_tweak_config_v1blob)
 - [`blobs/camera_capture_v3.blob`](#blobscamera_capture_v3blob)
+- [`blobs/photo_mosaic_v1.blob`](#blobsphoto_mosaic_v1blob)
 
 ## `blobs/hello_world_v1.blob`
 
@@ -1006,3 +1007,36 @@ This will produce `camera/2026-11/2026-11-17_023451.jpg`. The raw
     * Feature: The camera's final `@FACE` telemetry sentence is decoded into `"cam_telemetry"` in the response (image sentence count, sync tries, exact JPEG size, input/core voltage (`_mV`) and current (`_mA`), baud rate, camera firmware version), and added as `"cam_telemetry"` to the metadata JSON in the `.jpg`'s EXIF ImageDescription.
     * Feature: The capture ends as soon as the `@FACE` sentence arrives (`"end_reason":"telemetry_received"`), instead of waiting out the 2 s idle timeout.
     * Feature: `"complete"` in `"jpg_result"`: true only when every sentence `@FACE` announced arrived in order and the data matches its JPEG size. The camera's padding after the end of the JPEG is then trimmed off, and only then is the `.img` deleted.
+
+## `blobs/photo_mosaic_v1.blob`
+
+* **Status**: Tested on a computer only. Not yet run on an OBC.
+* **Arguments**: `<dir_path>;<date>;<out_path>[;from=HHMMSS][;to=HHMMSS][;quality=40][;max_gain=16]`
+
+### Description
+
+Makes one small JPEG with a thumbnail of every photo from a day, to choose which photos are worth downlinking in full.
+
+* Uses the photos directly in `dir_path` named `YYYY-MM-DD_HHMMSS*.jpg` with the given `date`.
+* The first cell has the date and the number of photos. The thumbnails follow, 8 to a row and in time order, each with the `HHMMSS` of its file name under it.
+* Dark photos are smoothed and brightened, each by its own amount, so that faint aurora shows. Don't compare brightness between thumbnails.
+* Takes about 500 bytes per photo, so 96 photos are about 45-55 kB (about 250 packets).
+* Holds up to 103 photos. If there are more, or after 40 seconds, `next` in the response is the `from` value for a second mosaic.
+
+### Example Usage
+
+```
+// All photos from one day.
+CTS1+exec_blob_from_fs(blobs/photo_mosaic_v1.blob,0,camera/2026-12-23;2026-12-23;camera/2026-12-23/mosaic_1.jpg)!
+
+// Only the photos from 04:13:00 to 04:19:30 UTC.
+CTS1+exec_blob_from_fs(blobs/photo_mosaic_v1.blob,0,camera/2026-12-23;2026-12-23;camera/2026-12-23/mosaic_2.jpg;from=041300;to=041930)!
+```
+
+### Notes
+
+1. Always use "0" as the second argument (i.e., always run with malloc). The blob refuses to run otherwise.
+2. It uses both MPI science buffers as working memory, and refuses to run while the MPI is on.
+3. It never overwrites a file: `out_path` must not exist yet.
+4. No other telecommand runs until it finishes, which can take up to about 40 seconds.
+5. If downlink packets are lost, only the 80x16 pixel strips they carried are damaged, but image viewers may then draw later strips in the wrong place. `repair_mosaic()` in `misc_tools/exec_blob/photo_mosaic_blob/host/photo_mosaic_proto.c` puts them back.
