@@ -52,6 +52,15 @@ def _send_simple_slow_command(ser: serial.Serial, command: str, *, delay: float 
     return response_bytes
 
 
+def _read_response(ser: serial.Serial, *, timeout: float) -> bytes:
+    """Read until the end of a telecommand response (its second "=====" line), or the timeout."""
+    response_bytes = b""
+    deadline = time.monotonic() + timeout
+    while response_bytes.count(b"=" * 26 + b"\n") < 2 and time.monotonic() < deadline:
+        response_bytes += ser.read(ser.in_waiting or 1)
+    return response_bytes
+
+
 def send_file_over_uart(
     ser: serial.Serial,
     input_file_path: Path,
@@ -61,7 +70,12 @@ def send_file_over_uart(
     ack_timeout: float,
 ) -> bool:
     """Send one file. Returns whether every chunk was ACKed and the SHA256 hash matches."""
-    _send_simple_slow_command(ser, f"CTS1+comms_bulk_uplink_open_file({output_file},truncate)!")
+    ser.write(f"CTS1+comms_bulk_uplink_open_file({output_file},truncate)!".encode("ascii"))
+    open_response = _read_response(ser, timeout=15)
+    logger.debug(f"Open response: {open_response.decode(errors='replace')}")
+    if b"opened successfully" not in open_response:
+        logger.error(f"Could not open {output_file} on the devkit: {open_response!r}")
+        return False
 
     with (
         input_file_path.open("rb") as f,
@@ -91,14 +105,9 @@ def send_file_over_uart(
 
             progress_bar.update(len(chunk))
 
-            # Wait for the full response (it ends with a second "=====" line). Sending during a
-            # slow flash write (~2.5 sec to find a free block) makes the write fail.
-            incoming_bytes = b""
-            deadline = time.monotonic() + ack_timeout
-            while (
-                incoming_bytes.count(b"=" * 26 + b"\n") < 2 and time.monotonic() < deadline
-            ):
-                incoming_bytes += ser.read(ser.in_waiting or 1)
+            # Wait for the full response. Sending during a slow flash write (~2.5 sec to find a
+            # free block) makes the write fail.
+            incoming_bytes = _read_response(ser, timeout=ack_timeout)
             logger.debug(f"Resp: {incoming_bytes.decode(errors='replace')}")
 
             chunk_index += 1
@@ -112,12 +121,10 @@ def send_file_over_uart(
 
     _send_simple_slow_command(ser, "CTS1+comms_bulk_uplink_close_file()!")
 
-    hash_on_satellite = _send_simple_slow_command(
-        ser,
-        f"CTS1+fs_read_file_sha256_hash_json({output_file},0,0)!",
-        # Calculating the whole hash can be quite slow, especially for very large files.
-        delay=15 if input_file_path.stat().st_size > 100_000 else 5,
-    )
+    ser.write(f"CTS1+fs_read_file_sha256_hash_json({output_file},0,0)!".encode("ascii"))
+    # Calculating the whole hash can be quite slow, especially for very large files.
+    hash_on_satellite = _read_response(ser, timeout=60)
+    logger.debug(f"Hash response: {hash_on_satellite.decode(errors='replace')}")
 
     hash_on_disk = hashlib.sha256(input_file_path.read_bytes()).hexdigest()
     logger.info(f"SHA256 hash of input file (computer-side): {hash_on_disk}")
