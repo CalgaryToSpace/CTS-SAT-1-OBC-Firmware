@@ -90,6 +90,26 @@ jobs:
           path: blobs_out/
           if-no-files-found: error
 
+  test-blobs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run host tests of all blobs which have them
+        working-directory: misc_tools/exec_blob
+        run: |
+          set -e
+          for makefile in */host_tests/Makefile; do
+            echo
+            echo "################################################################"
+            echo "####"
+            echo "####  TESTING BLOB: $(dirname "$(dirname "$makefile")")"
+            echo "####"
+            echo "################################################################"
+            echo
+            make -C "$(dirname "$makefile")" test
+          done
+
   validate-telecommand-structs-and-docs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
