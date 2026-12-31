@@ -31,6 +31,7 @@ static void do_bulk_downlink_task_action(void) {
         ? COMMS_BULK_FILE_DOWNLINK_PACKET_MAX_DATA_BYTES_PER_PACKET
         : bytes_remaining;
 
+    // FIXME: (post-FrontierSat launch) This should `lfs_file_seek()` to `COMMS_bulk_file_downlink_next_start_offset` before reading, and treat `read_result != byte_count` as an error. Currently, each failed TX below skips a chunk of the file without advancing the offset, so all later data is sent with the wrong offsets. On orbit, this is worked around with `misc_tools/exec_blob/extended_beacon_blob/` (v8+).
     const lfs_ssize_t read_result = lfs_file_read(
         &LFS_filesystem,
         &COMMS_bulk_file_downlink_file,

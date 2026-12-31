@@ -84,6 +84,10 @@
 // 15. (v7+) Each run starts by checking I2C1 (stack bus: EPS, ADCS, etc.) for a stuck peripheral, and if
 //     stuck, resets the STM32's I2C1 peripheral (same as `recover_i2c_v1`'s peripheral reset; no
 //     bus-clear bit-banging). Repairs are counted in `i2c1_repairs` in the response, and logged.
+// 16. (v8+) Each run then checks that an in-progress bulk downlink's file position matches the offset of its
+//     next packet, and fixes (and logs) it if not. Works around a firmware bug where each failed packet TX
+//     (e.g., while I2C1 is stuck) skips 195 bytes of the file, so all later data has the wrong offsets.
+//     Packets which were already sent with wrong offsets aren't fixed.
 //
 // ------ Implementation Notes ----------------
 //
@@ -1171,6 +1175,32 @@ static bool ensure_i2c1_recovered() {
     return true;
 }
 
+/// @brief (v8+) If failed packet sends made the bulk downlink's file position skip ahead, move it back.
+/// @details Works around a firmware bug: do_bulk_downlink_task_action() reads the next chunk of the file
+///     before sending it, but doesn't seek back if sending fails. Must run after ensure_i2c1_recovered(), so
+///     that the downlink resumes from the first unsent packet. Tasks are cooperative, so that function is
+///     never part way through here.
+static void realign_bulk_downlink_file() {
+    if (!LFS_is_lfs_mounted || (COMMS_bulk_file_downlink_state == COMMS_BULK_FILE_DOWNLINK_STATE_IDLE)) {
+        return; // The file isn't open.
+    }
+
+    const uint32_t old_pos = COMMS_bulk_file_downlink_file.pos;
+    const uint32_t correct_pos = COMMS_bulk_file_downlink_next_start_offset;
+    if (old_pos == correct_pos) {
+        return;
+    }
+
+    const lfs_soff_t seek_result = lfs_file_seek(
+        &LFS_filesystem, &COMMS_bulk_file_downlink_file, (lfs_soff_t)correct_pos, LFS_SEEK_SET
+    );
+    blob_log(
+        (seek_result < 0) ? LOG_SEVERITY_ERROR : LOG_SEVERITY_WARNING,
+        "bulk downlink file pos fixed: %lu -> %lu, lfs_file_seek() -> %ld",
+        old_pos, correct_pos, (long)seek_result
+    );
+}
+
 
 /// @brief Map a negative BLOB_reschedule_self_unless_upcoming() result to this blob's error enum.
 static BLOB_ext_beacon_error_enum_t reschedule_err_to_blob_err(int8_t reschedule_result) {
@@ -2132,6 +2162,8 @@ uint8_t blob_main(
     if (i2c1_repaired) {
         g_state->i2c1_repair_count++;
     }
+
+    realign_bulk_downlink_file();
 
     // Fill the beacon packet.
     COMMS_beacon_extended_packet_v5plus_t beacon_packet;

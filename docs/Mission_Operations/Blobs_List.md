@@ -313,6 +313,8 @@ CTS1+exec_blob_from_fs(blobs/extended_beacon_v8.blob,0,9000;5;mpi_interval_ms=20
     * Has version string ` X8\0` (live beacons), and ` S8\0` (ring-stored beacons, when downlinked as history).
     * Change: Accepts the ring stored by v6 or v7, so history survives the upgrade. Those records are
       downlinked as ` S6\0` or ` S7\0`.
+    * Fix: If I2C1 gets stuck during a bulk file downlink, the downlink now resumes correctly after the
+      repair. Before, the rest of the file was sent with the wrong offsets (firmware bug).
 
 ## `blobs/adcs_get_latest_sd_file_v{1,2}.blob`
 
