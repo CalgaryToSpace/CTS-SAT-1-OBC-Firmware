@@ -1,9 +1,12 @@
-"""Bulk uplink a file to a local devkit with telecommands.
+"""Bulk uplink one or more files to a local devkit with telecommands.
 
 Run with:
 
 ```bash
 uv run misc_tools/bulk_uplink_to_devkit.py ./firmware/build/debug/CTS-SAT-1_FW.bin -o firmware.bin --port <uart_port>
+
+# Several files (one -o path per file; the directories must already exist on the devkit):
+uv run misc_tools/bulk_uplink_to_devkit.py a.jpg b.jpg -o camera/a.jpg camera/b.jpg --port <uart_port>
 
 # Current fastest working settings on UART yields 526 B/s (default settings).
 
@@ -24,7 +27,6 @@ uv run misc_tools/bulk_uplink_to_devkit.py ./firmware/build/debug/CTS-SAT-1_FW.b
 import argparse
 import base64
 import hashlib
-import re
 import sys
 import time
 from pathlib import Path
@@ -51,15 +53,102 @@ def _send_simple_slow_command(ser: serial.Serial, command: str, *, delay: float 
 
 
 def send_file_over_uart(
+    ser: serial.Serial,
     input_file_path: Path,
     *,
     output_file: str,
+    chunk_size: int,
+    ack_timeout: float,
+) -> bool:
+    """Send one file. Returns whether every chunk was ACKed and the SHA256 hash matches."""
+    _send_simple_slow_command(ser, f"CTS1+comms_bulk_uplink_open_file({output_file},truncate)!")
+
+    with (
+        input_file_path.open("rb") as f,
+        tqdm(total=input_file_path.stat().st_size, unit="B", unit_scale=True) as progress_bar,
+    ):
+        logger.info(
+            f"Starting file uplink: {input_file_path} to {output_file} "
+            f"({input_file_path.stat().st_size:,} bytes)"
+        )
+        chunk_index = 0
+        ack_count: int = 0
+        while True:
+            chunk = f.read(chunk_size)
+            if not chunk:
+                logger.info("End of file reached")
+                break
+
+            # Base64 encode the chunk
+            b64_data = base64.b64encode(chunk).decode("ascii")
+
+            # Construct message
+            message = f"CTS1+bulkup64({b64_data})!"
+
+            # Send over UART (add newline if protocol expects it)
+            ser.write(message.encode("ascii"))
+            logger.debug(f"Sent chunk {chunk_index}: {message}")
+
+            progress_bar.update(len(chunk))
+
+            # Wait for the full response (it ends with a second "=====" line). Sending during a
+            # slow flash write (~2.5 sec to find a free block) makes the write fail.
+            incoming_bytes = b""
+            deadline = time.monotonic() + ack_timeout
+            while (
+                incoming_bytes.count(b"=" * 26 + b"\n") < 2 and time.monotonic() < deadline
+            ):
+                incoming_bytes += ser.read(ser.in_waiting or 1)
+            logger.debug(f"Resp: {incoming_bytes.decode(errors='replace')}")
+
+            chunk_index += 1
+
+            # On the actual satellite, the better way to manage this is with the unique uplink
+            # message ID timestamps, which are included in each downlink packet.
+            if f"=\n{len(chunk)}\n==".encode() not in incoming_bytes:
+                logger.error(f"No ACK for chunk {chunk_index - 1}. Stopping: {incoming_bytes!r}")
+                break
+            ack_count += 1
+
+    _send_simple_slow_command(ser, "CTS1+comms_bulk_uplink_close_file()!")
+
+    hash_on_satellite = _send_simple_slow_command(
+        ser,
+        f"CTS1+fs_read_file_sha256_hash_json({output_file},0,0)!",
+        # Calculating the whole hash can be quite slow, especially for very large files.
+        delay=15 if input_file_path.stat().st_size > 100_000 else 5,
+    )
+
+    hash_on_disk = hashlib.sha256(input_file_path.read_bytes()).hexdigest()
+    logger.info(f"SHA256 hash of input file (computer-side): {hash_on_disk}")
+
+    hash_matches = hash_on_disk.lower().encode() in hash_on_satellite.lower()
+    if hash_matches:
+        logger.success("SHA256 hash of input file matches hash on satellite.")
+    else:
+        logger.error("SHA256 hash of input file does NOT match hash on satellite.")
+
+    if ack_count != chunk_index:
+        logger.error(
+            f"Final ACK count mismatch. "
+            f"{ack_count} ACKs for {chunk_index} chunks."
+        )
+    else:
+        logger.success(f"Final ACK count matches the number of chunks sent ({chunk_index}).")
+
+    return hash_matches and ack_count == chunk_index
+
+
+def send_files_over_uart(
+    files: list[tuple[Path, str]],
+    *,
     uart_port: str,
     baudrate: int,
     chunk_size: int,
-    delay: float,
-) -> None:
-    # Open serial port
+    ack_timeout: float,
+) -> bool:
+    """Send (input path, output path) pairs, then reboot once. Returns whether all succeeded."""
+    failed_files: list[str] = []
     with serial.Serial(
         port=uart_port,
         baudrate=baudrate,
@@ -73,10 +162,6 @@ def send_file_over_uart(
 
         _send_simple_slow_command(ser, "CTS1+comms_bulk_uplink_close_file()!")
 
-        _send_simple_slow_command(
-            ser, f"CTS1+comms_bulk_uplink_open_file({output_file},truncate)!"
-        )
-
         # Find ways to increase execution speed.
         _send_simple_slow_command(
             ser, "CTS1+config_set_int_var(AX100_enable_downlink_inhibited_uart_logs,0)!"
@@ -89,117 +174,37 @@ def send_file_over_uart(
         )
         _send_simple_slow_command(ser, "CTS1+log_set_sink_enabled_state(4,0)!")  # Disable UART.
 
-        with (
-            input_file_path.open("rb") as f,
-            tqdm(total=input_file_path.stat().st_size, unit="B", unit_scale=True) as progress_bar,
-        ):
-            logger.info(
-                f"Starting file uplink: {input_file_path} to {output_file} "
-                f"({input_file_path.stat().st_size:,} bytes)"
-            )
-            chunk_index = 0
-            problematic_chunk_indexes: list[int] = []
-            all_rx_data: bytes = b""
-            ack_count: int = 0
-            while True:
-                chunk = f.read(chunk_size)
-                if not chunk:
-                    logger.info("End of file reached")
-                    break
-
-                # Base64 encode the chunk
-                b64_data = base64.b64encode(chunk).decode("ascii")
-
-                # Construct message
-                message = f"CTS1+bulkup64({b64_data})!"
-
-                # Send over UART (add newline if protocol expects it)
-                ser.write(message.encode("ascii"))
-                logger.debug(f"Sent chunk {chunk_index}: {message}")
-
-                progress_bar.update(len(chunk))
-
-                if delay > 0:
-                    time.sleep(delay)
-
-                incoming_bytes = ser.read(ser.in_waiting)
-                all_rx_data += incoming_bytes
-                logger.debug(f"Resp: {incoming_bytes.decode()}")
-
-                # Expected message when logs enabled.
-                expected_str_1 = r"Telecommand 'bulkup64' executed. Duration=\dms, err=0"
-                _expected_str_1_matches = re.findall(
-                    expected_str_1, incoming_bytes.decode("ascii", errors="ignore")
-                )
-
-                # Expected message when logs disabled.
-                expected_str_2 = (
-                    f"==========================\n{len(chunk)}\n=========================="
-                )
-                # if (len(expected_str_1_matches) != 1):
-                if incoming_bytes.decode("ascii", errors="ignore").count(expected_str_2) != 1:
-                    problematic_chunk_indexes.append(chunk_index)
-                    logger.warning(
-                        f"Unexpected response from device during bulk uplink. "
-                        "Dev kit may have responded too slowly. Likely not problematic though. "
-                        f"Maybe-problematic chunks ({len(problematic_chunk_indexes)}): "
-                        f"{problematic_chunk_indexes[-100:]}"
-                    )
-
-                chunk_index += 1
-
-                # Validate that the number of ACK (Acknowledgements) matches the number of messages
-                # sent.
-                # On the actual satellite, the better way to manage this is with the unique uplink
-                # message ID timestamps, which are included in each downlink packet.
-                ack_count = len(
-                    re.findall(r"=\n\d+\n==", all_rx_data.decode("ascii", errors="ignore"))
-                )
-                if ack_count != chunk_index:
-                    logger.warning(
-                        f"Running ACK count mismatch. Uplink may have occurred too fast. "
-                        "Likely problematic if this message is printed many times consecutively. "
-                        f"{ack_count} ACKs for {chunk_index} chunks."
-                    )
-
-        _send_simple_slow_command(ser, "CTS1+comms_bulk_uplink_close_file()!")
-
-        hash_on_satellite = _send_simple_slow_command(
-            ser,
-            f"CTS1+fs_read_file_sha256_hash_json({output_file},0,0)!",
-            # Calculating the whole hash can be quite slow, especially for very large files.
-            delay=15 if input_file_path.stat().st_size > 100_000 else 5,
-        )
-
-        hash_on_disk = hashlib.sha256(input_file_path.read_bytes()).hexdigest()
-        logger.info(f"SHA256 hash of input file (computer-side): {hash_on_disk}")
-
-        if hash_on_disk.lower().encode() in hash_on_satellite.lower():
-            logger.success("SHA256 hash of input file matches hash on satellite.")
-        else:
-            logger.error("SHA256 hash of input file does NOT match hash on satellite.")
-
-        if ack_count != chunk_index:
-            logger.error(
-                f"Final ACK count mismatch. Uplink may have occurred too fast. "
-                f"{ack_count} ACKs for {chunk_index} chunks."
-            )
-        else:
-            logger.success(f"Final ACK count matches the number of chunks sent ({chunk_index}).")
+        for file_num, (input_file_path, output_file) in enumerate(files, start=1):
+            if send_file_over_uart(
+                ser,
+                input_file_path,
+                output_file=output_file,
+                chunk_size=chunk_size,
+                ack_timeout=ack_timeout,
+            ):
+                logger.success(f"[{file_num}/{len(files)}] OK: {output_file}")
+            else:
+                logger.error(f"[{file_num}/{len(files)}] FAILED: {output_file}")
+                failed_files.append(output_file)
 
         _send_simple_slow_command(ser, "CTS1+reboot()!", delay=5)  # Reset configs.
         # Set the system time for ease of use later.
         _send_simple_slow_command(ser, f"CTS1+set_system_time({int(time.time() * 1000)})!")
 
+    if failed_files:
+        logger.error(f"{len(failed_files)} of {len(files)} files failed: {failed_files}")
+    return not failed_files
+
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Send a file over UART using CTS1+bulkup64 messages"
+        description="Send files over UART using CTS1+bulkup64 messages"
     )
     parser.add_argument(
-        "file",
+        "files",
         type=Path,
-        help="Path to file to send",
+        nargs="+",
+        help="Path(s) of file(s) to send",
     )
     parser.add_argument(
         "-p",
@@ -211,7 +216,8 @@ def main():
         "-o",
         "--output-file",
         type=str,
-        help="Destination filename on satellite filesystem.",
+        nargs="+",
+        help="Destination path(s) on satellite filesystem, one per file (default: file names).",
     )
     parser.add_argument(
         "--baudrate",
@@ -226,28 +232,33 @@ def main():
         help="Chunk size in bytes before base64 encoding (default: 168). Best if divisible by 3 (and by power of 2).",
     )
     parser.add_argument(
-        "--delay",
+        "--ack-timeout",
         type=float,
-        default=0.3,  # 0.3 is safe and reliable.
-        help="Delay in seconds between chunks (default: 0.3)",
+        default=15,
+        help="Max seconds to wait for each chunk's ACK (default: 15)",
     )
 
     args = parser.parse_args()
 
-    input_file_path = Path(args.file)
+    output_files = args.output_file or [path.name for path in args.files]
+    if len(output_files) != len(args.files):
+        parser.error(f"Got {len(args.files)} files but {len(output_files)} output paths.")
+    if len(set(output_files)) != len(output_files):
+        parser.error("Output paths must be unique.")
 
-    if not input_file_path.exists():
-        logger.error(f"File not found: {input_file_path}")
-        sys.exit(1)
+    for path in args.files:
+        if not path.is_file():
+            logger.error(f"File not found: {path}")
+            sys.exit(1)
 
-    send_file_over_uart(
-        input_file_path=input_file_path,
-        output_file=args.output_file or input_file_path.name,
+    success = send_files_over_uart(
+        list(zip(args.files, output_files)),
         uart_port=args.port,
         baudrate=int(args.baudrate),
         chunk_size=int(args.chunk_size),
-        delay=float(args.delay),
+        ack_timeout=float(args.ack_timeout),
     )
+    sys.exit(0 if success else 1)
 
 
 if __name__ == "__main__":
