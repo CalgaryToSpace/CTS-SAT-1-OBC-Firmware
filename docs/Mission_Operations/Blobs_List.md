@@ -26,6 +26,7 @@ The following is the list of blobs which are ready-to-use on FrontierSat.
 - [`blobs/recover_i2c_v1.blob`](#blobsrecover_i2c_v1blob)
 - [`blobs/force_eps_watchdog_reset_v1.blob`](#blobsforce_eps_watchdog_reset_v1blob)
 - [`blobs/enable_ax100_uart_fifo_v1.blob`](#blobsenable_ax100_uart_fifo_v1blob)
+- [`blobs/patch_lfs_drivers_v1.blob`](#blobspatch_lfs_drivers_v1blob)
 - [`blobs/analyze_mpi_data_v{1,2}.blob`](#blobsanalyze_mpi_data_v12blob)
 - [`blobs/adcs_tweak_config_v1.blob`](#blobsadcs_tweak_config_v1blob)
 - [`blobs/camera_capture_v3.blob`](#blobscamera_capture_v3blob)
@@ -758,6 +759,33 @@ CTS1+exec_blob_from_fs(blobs/enable_ax100_uart_fifo_v1.blob,0,0)!
 1. `success` is `true` if the FIFO is enabled at the end (whether this run enabled it or it already was). Matches return code 0.
 2. `did_enable` is `false` and `hal_status` is `null` if the FIFO was already enabled (NO-OP).
 3. The change doesn't survive a reboot. Re-run after every OBC reset.
+
+
+## `blobs/patch_lfs_drivers_v1.blob`
+
+Blob to patch the LittleFS flash erase driver function in RAM, so that slow block erases no longer make file writes fail ([issue #697](https://github.com/CalgaryToSpace/CTS-SAT-1-OBC-Firmware/issues/697)).
+
+### Description
+
+```c
+// Args Format: <mode>
+//  - INSTALL: Install the patch. Safe to re-run at any time:
+//      - Already installed and intact: changes nothing (and allocates nothing).
+//      - Installed, but damaged: installs a new copy elsewhere, leaking the memory of the old location.
+//      - Another version of this blob is installed: may refuse (UNKNOWN_POINTER). UNINSTALL with that version first.
+//  - STATUS: Read-only. Reports whether the patch is installed and intact, and its counters.
+//  - UNINSTALL: Go back to the firmware's erase function, and free the patch's memory.
+```
+
+### Example Usage
+
+```
+CTS1+exec_blob_from_fs(blobs/patch_lfs_drivers_v1.blob,0,INSTALL)!
+```
+
+### Notes
+
+1. The patch doesn't survive a reboot. Re-run after every OBC reset. Re-running while it's installed is a safe NO-OP.
 
 
 ## `blobs/analyze_mpi_data_v{1,2}.blob`

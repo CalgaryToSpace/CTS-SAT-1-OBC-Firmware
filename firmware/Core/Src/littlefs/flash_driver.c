@@ -168,6 +168,7 @@ void FLASH_enable_then_disable_chip_select(uint8_t chip_number) {
 /// @param chip_number the chip select line to enable.
 /// @return FLASH_ERR_OK on success, or an error code on failure.
 static FLASH_error_enum_t FLASH_wait_until_ready(uint8_t chip_number) {
+    // FIXME: (post-FrontierSat launch) This should wait based on time (e.g., 20 ms), not a poll count. 20 polls can be shorter than a block erase (2 ms typical, 10 ms max), so LittleFS writes sometimes fail with FLASH_ERR_DEVICE_BUSY_TIMEOUT (-6), and that data is lost. On orbit, this is worked around with `misc_tools/exec_blob/patch_lfs_drivers_blob/`. See: https://github.com/CalgaryToSpace/CTS-SAT-1-OBC-Firmware/issues/697
     // TODO: This will need to be changed if we change the clock speed.
     const uint8_t max_attempts = 20; // 10 was too low, 20 seems to work well.
 
