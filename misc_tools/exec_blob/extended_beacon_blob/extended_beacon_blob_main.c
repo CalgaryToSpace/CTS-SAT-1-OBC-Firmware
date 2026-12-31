@@ -23,11 +23,11 @@
 //   the MPI was sensing (default 30, clamped to a maximum of 50). See note 14.
 //
 // Usage Example:
-// After uplinking the blob as "blobs/extended_beacon_v7.blob", run:
-// CTS1+exec_blob_from_fs(blobs/extended_beacon_v7.blob,0,9000;5)!
+// After uplinking the blob as "blobs/extended_beacon_v8.blob", run:
+// CTS1+exec_blob_from_fs(blobs/extended_beacon_v8.blob,0,9000;5)!
 // With a 9 second interval, ~8h of beacons are kept in the ring buffer.
 // To store beacons every 2 seconds (instead of the default 1.5 s) while the MPI is sensing:
-// CTS1+exec_blob_from_fs(blobs/extended_beacon_v7.blob,0,9000;5;mpi_interval_ms=2000)!
+// CTS1+exec_blob_from_fs(blobs/extended_beacon_v8.blob,0,9000;5;mpi_interval_ms=2000)!
 //
 // Notes:
 //  1. Always use "0" as the second argument (i.e., always run with malloc).
@@ -46,7 +46,7 @@
 //      settings immediately, first `CTS1+agenda_delete_by_name(exec_blob_from_fs)`.
 //  5. To stop the recurring rescheduling of this blob after starting it, you can use reboot, or
 //      use `CTS1+agenda_delete_by_name(exec_blob_from_fs)`, or `CTS1+agenda_delete_all()`, or
-//      schedule a `CTS1+exec_blob_from_fs(blobs/extended_beacon_v7.blob,0,0)!` (run-once mode,
+//      schedule a `CTS1+exec_blob_from_fs(blobs/extended_beacon_v8.blob,0,0)!` (run-once mode,
 //      which doesn't reschedule) for when you want the chain to end.
 //  6. The beacon is always sent first. Storage and history downlink problems (e.g., filesystem
 //      not mounted) never prevent the live beacon from being sent, nor the blob from rescheduling.
@@ -54,9 +54,9 @@
 //      historical beacons are downlinked that run.
 //  8. Nothing historical is downlinked until the first ring file fills (BEACON_RING_RECORDS_PER_FILE
 //      beacons), because the file being written is never downlinked.
-//  9. Historical beacons are sent with the same packet type, but with version string " S7\0"
-//      (instead of " X7\0"). (v6 used " S6\0" and " X6\0"; v5 used " S5\0" and " X5\0".)
-//      v7 keeps (and downlinks) the ring stored by v6, re-tagging those records as " S6\0".
+//  9. Historical beacons are sent with the same packet type, but with version string " S<N>\0" instead
+//      of " X<N>\0", where <N> is the version which generated the beacon (e.g., " S6\0" for v6).
+//      Beacons stored by older versions with the same packet format (v6+) are kept after an upgrade.
 // 10. (v5+) Beacons are stored in LittleFS under `beacon_ring/`, as a ring of `BEACON_RING_FILE_COUNT` = 20 files
 //     (`beacon_ring/r0.bin` .. `beacon_ring/r19.bin`), each holding `BEACON_RING_RECORDS_PER_FILE` = 180
 //     fixed-size records (one raw 198-byte beacon each). When the current file fills, the blob advances to
@@ -183,7 +183,7 @@ static const uint32_t LOG_SINK_ALL = (1 << 4) - 1;
 
 static const char ARG_DELIM = ';';
 static const char KWARG_DELIM = '=';
-static const char BLOB_NAME[] = "extended_beacon_blob_v7";
+static const char BLOB_NAME[] = "extended_beacon_blob_v8";
 static const char BLOB_FAMILY_PREFIX[] = "extended_beacon_v"; // Matches all versions' file names, for self-rescheduling handoff.
 
 // Global variables defined in the firmware ELF (CTS-SAT-1_FW_rc3.elf).
@@ -430,8 +430,8 @@ typedef struct {
     // " X2\0" on extended packets (v2).
     // " X3\0" on extended packets (v3).
     // " X4\0" on extended packets (v4).
-    // " X7\0" on extended packets (v7; " X6\0" in v6; " X5\0" in v5).
-    // " S7\0" on ring-stored extended packets (v7; " S6\0" in v6; " S5\0" in v5), when downlinked as history.
+    // " X<N>\0" on extended packets (v5+), where <N> is the blob version.
+    // " S<N>\0" on ring-stored extended packets (v5+), when downlinked as history.
     char end_message[4];
 
     // ====== END OF BASIC BEACON PACKET (DUPLICATED) ========
@@ -1407,7 +1407,7 @@ static void COMMS_fill_beacon_extended_packet_v5plus(
     beacon_packet->gnss_rx_mode_enum = GNSS_current_rx_mode;
 
     // Note: v5+ has no friendly message (its slot holds the v5+ fields instead).
-    memcpy(beacon_packet->end_message, " X7", 4); // Extended beacon packet version.
+    memcpy(beacon_packet->end_message, " X8", 4); // Extended beacon packet version.
 
     // Set the extended beacon packet fields.
 
@@ -1747,14 +1747,15 @@ static BLOB_ext_beacon_error_enum_t store_beacon_to_ring(const COMMS_beacon_exte
 
 // MARK: Ring Recovery
 
-/// @brief Does a record read back from the ring look like a beacon this version (or v6) stored?
-/// @note v6 records are accepted: same packet format, so the ring survives the v6->v7 upgrade.
+/// @brief Does a record read back from the ring look like a beacon this version (or a compatible older one) stored?
+/// @note Older versions with the same packet format are accepted, so the ring survives upgrades.
 static bool ring_record_looks_valid(const COMMS_beacon_extended_packet_v5plus_t *record) {
     return (
         (record->packet_type == COMMS_PACKET_TYPE_BEACON_EXTENDED_V5PLUS)
         && (memcmp(record->satellite_name, "CTS1", 4) == 0)
         && (
-            (memcmp(record->end_message, " X7", 4) == 0)
+            (memcmp(record->end_message, " X8", 4) == 0)
+            || (memcmp(record->end_message, " X7", 4) == 0)
             || (memcmp(record->end_message, " X6", 4) == 0)
         )
     );
@@ -1854,8 +1855,8 @@ static bool ring_recover_from_fs() {
 ///     the cursor without erasing the disk) are excluded by counting only the files behind the
 ///     cursor until the ring has wrapped.
 ///
-///     Records are stored exactly as generated (" X7\0", or " X6\0" from v6). Each is sent as-is, except
-///     that its end_message's 'X' is replaced with 'S' (" S7\0" / " S6\0") after reading it back, so the ground can tell it apart
+///     Records are stored exactly as generated (" X<N>\0"). Each is sent as-is, except that its
+///     end_message's 'X' is replaced with 'S' (" S<N>\0") after reading it back, so the ground can tell it apart
 ///     from a live beacon.
 ///
 ///     If any record sent has mpi_rx_mode_enum = sensing, the run is extended to
