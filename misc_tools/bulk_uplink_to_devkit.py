@@ -61,6 +61,16 @@ def _read_response(ser: serial.Serial, *, timeout: float) -> bytes:
     return response_bytes
 
 
+def _send_command(ser: serial.Serial, command: str, *, timeout: float = 15) -> bytes:
+    """Send a telecommand and wait for its response, so that replies can't get out of step."""
+    ser.reset_input_buffer()
+    ser.write(command.encode("ascii"))
+    logger.debug(f"Sending: {command}")
+    response_bytes = _read_response(ser, timeout=timeout)
+    logger.debug(f"Response: {response_bytes.decode(errors='replace')}")
+    return response_bytes
+
+
 def send_file_over_uart(
     ser: serial.Serial,
     input_file_path: Path,
@@ -70,9 +80,9 @@ def send_file_over_uart(
     ack_timeout: float,
 ) -> bool:
     """Send one file. Returns whether every chunk was ACKed and the SHA256 hash matches."""
-    ser.write(f"CTS1+comms_bulk_uplink_open_file({output_file},truncate)!".encode("ascii"))
-    open_response = _read_response(ser, timeout=15)
-    logger.debug(f"Open response: {open_response.decode(errors='replace')}")
+    open_response = _send_command(
+        ser, f"CTS1+comms_bulk_uplink_open_file({output_file},truncate)!"
+    )
     if b"opened successfully" not in open_response:
         logger.error(f"Could not open {output_file} on the devkit: {open_response!r}")
         return False
@@ -119,12 +129,14 @@ def send_file_over_uart(
                 break
             ack_count += 1
 
-    _send_simple_slow_command(ser, "CTS1+comms_bulk_uplink_close_file()!")
+    _send_command(ser, "CTS1+comms_bulk_uplink_close_file()!")
 
-    ser.write(f"CTS1+fs_read_file_sha256_hash_json({output_file},0,0)!".encode("ascii"))
-    # Calculating the whole hash can be quite slow, especially for very large files.
-    hash_on_satellite = _read_response(ser, timeout=60)
-    logger.debug(f"Hash response: {hash_on_satellite.decode(errors='replace')}")
+    hash_on_satellite = _send_command(
+        ser,
+        f"CTS1+fs_read_file_sha256_hash_json({output_file},0,0)!",
+        # Calculating the whole hash can be quite slow, especially for very large files.
+        timeout=60,
+    )
 
     hash_on_disk = hashlib.sha256(input_file_path.read_bytes()).hexdigest()
     logger.info(f"SHA256 hash of input file (computer-side): {hash_on_disk}")
@@ -167,19 +179,19 @@ def send_files_over_uart(
         time.sleep(1)
         logger.debug(f"Purging incoming serial buffer: {ser.read(ser.in_waiting)}")
 
-        _send_simple_slow_command(ser, "CTS1+comms_bulk_uplink_close_file()!")
+        _send_command(ser, "CTS1+comms_bulk_uplink_close_file()!")
 
         # Find ways to increase execution speed.
-        _send_simple_slow_command(
+        _send_command(
             ser, "CTS1+config_set_int_var(AX100_enable_downlink_inhibited_uart_logs,0)!"
         )
-        _send_simple_slow_command(ser, "CTS1+config_set_int_var(TASK_heartbeat_period_ms,0)!")
-        _send_simple_slow_command(
+        _send_command(ser, "CTS1+config_set_int_var(TASK_heartbeat_period_ms,0)!")
+        _send_command(
             # Equivalent on-orbit: TCMD_handle_ax100_tcmds_interval_ms
             ser,
             "CTS1+config_set_int_var(TCMD_handle_umbilical_tcmds_interval_ms,20)!",
         )
-        _send_simple_slow_command(ser, "CTS1+log_set_sink_enabled_state(4,0)!")  # Disable UART.
+        _send_command(ser, "CTS1+log_set_sink_enabled_state(4,0)!")  # Disable UART.
 
         for file_num, (input_file_path, output_file) in enumerate(files, start=1):
             if send_file_over_uart(
