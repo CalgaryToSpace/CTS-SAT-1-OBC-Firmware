@@ -24,12 +24,12 @@ uv run misc_tools/bulk_uplink_to_devkit.py ./firmware/build/debug/CTS-SAT-1_FW.b
 import argparse
 import base64
 import hashlib
-import serial
-import time
-import sys
-from pathlib import Path
 import re
+import sys
+import time
+from pathlib import Path
 
+import serial
 from loguru import logger
 from tqdm import tqdm
 
