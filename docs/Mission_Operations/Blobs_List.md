@@ -1018,7 +1018,7 @@ This will produce `camera/2026-11/2026-11-17_023451.jpg`. The raw
 Makes one small JPEG with a thumbnail of every photo from a day, to choose which photos are worth downlinking in full.
 
 * Uses the photos directly in `dir_path` named `YYYY-MM-DD_HHMMSS*.jpg` with the given `date`.
-* The first cell has the date and the number of photos. The thumbnails follow, 8 to a row and in time order, each with its UTC time under it (`HH:MM:SSZ`, from its file name).
+* The first cell has the date, the time range (`from` and `to`, or up to the last photo if they don't all fit) and the number of photos. The thumbnails follow, 8 to a row and in time order, each with its UTC time under it (`HH:MM:SSZ`, from its file name).
 * Dark photos are smoothed and brightened, each by its own amount, so that faint aurora shows. Don't compare brightness between thumbnails.
 * Takes about 500 bytes per photo, so 96 photos are about 45-55 kB (about 250 packets).
 * Holds up to 103 photos. If there are more, or after 40 seconds, `next` in the response is the `from` value for a second mosaic.

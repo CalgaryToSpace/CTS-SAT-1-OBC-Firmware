@@ -145,10 +145,10 @@ int main(int argc, char **argv) {
             const int32_t i = row * cols + col - first;
             clear_cell(&cell);
             if (i < 0) {
-                char text[12];
+                char text[20];
                 snprintf(text, sizeof(text), "%.10s", base_name(photos[0]));
                 draw_text(&cell, 8, 16, text, 0);
-                snprintf(text, sizeof(text), "%d", photo_count);
+                snprintf(text, sizeof(text), "%d pics", photo_count);
                 draw_text(&cell, 8, 32, text, 0);
             } else if (i < photo_count) {
                 static jpeg_decoder_t j;

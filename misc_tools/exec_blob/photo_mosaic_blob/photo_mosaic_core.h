@@ -10,7 +10,8 @@
 //  - A lost downlink packet damages only the strips it carried, not the rest of the mosaic.
 //
 // The includer defines `static int32_t mosaic_read(void *file, uint8_t *buf, int32_t size)`, which
-// returns the bytes read (0 at the end of the file, negative on an error). It also declares memcpy and strlen.
+// returns the bytes read (0 at the end of the file, negative on an error). It also declares
+// memcpy, strchr and strlen.
 
 #ifndef PHOTO_MOSAIC_CORE_H
 #define PHOTO_MOSAIC_CORE_H
@@ -450,10 +451,11 @@ static int32_t brighten_if_dark(cell_t *cell, int32_t max_gain) {
     return gain;
 }
 
-/// @brief Draw digits (also -, _, Z, : and spaces): 5x7 pixels each, 6 apart.
+/// @brief Draw text: 5x7 pixels a character, 6 apart. Characters that aren't in FONT_CHARS are left blank.
 static void draw_text(cell_t *cell, int32_t x0, int32_t y0, const char *text, uint8_t background) {
-    // Rows of 5 pixels, leftmost in bit 4: 0-9, '-', '_', 'Z', ':'.
-    static const uint8_t FONT[14][7] = {
+    // Each character's rows of 5 pixels, leftmost in bit 4, in the order of FONT_CHARS.
+    static const char FONT_CHARS[] = "0123456789-_Z:ciopst";
+    static const uint8_t FONT[20][7] = {
         {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}, {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E},
         {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F}, {0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E},
         {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02}, {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E},
@@ -461,17 +463,14 @@ static void draw_text(cell_t *cell, int32_t x0, int32_t y0, const char *text, ui
         {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}, {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C},
         {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00}, {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F},
         {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F}, {0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00},
+        {0x00, 0x00, 0x0E, 0x10, 0x10, 0x11, 0x0E}, {0x04, 0x00, 0x0C, 0x04, 0x04, 0x04, 0x0E},
+        {0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E}, {0x00, 0x00, 0x1E, 0x11, 0x1E, 0x10, 0x10},
+        {0x00, 0x00, 0x0E, 0x10, 0x0E, 0x01, 0x1E}, {0x08, 0x08, 0x1C, 0x08, 0x08, 0x09, 0x06},
     };
     for (int32_t i = 0; text[i] != '\0' && x0 + 6 * i + 6 <= CELL_W; i++) {
-        const char ch = text[i];
-        const int32_t glyph = (ch >= '0' && ch <= '9') ? ch - '0'
-            : (ch == '-') ? 10
-            : (ch == '_') ? 11
-            : (ch == 'Z') ? 12
-            : (ch == ':') ? 13
-            : -1;
+        const char *found = strchr(FONT_CHARS, text[i]);
         for (int32_t r = 0; r < 8; r++) {
-            const uint8_t row = (glyph >= 0 && r < 7) ? FONT[glyph][r] : 0;
+            const uint8_t row = (found != NULL && r < 7) ? FONT[found - FONT_CHARS][r] : 0;
             for (int32_t c = 0; c < 6; c++) {
                 const int32_t x = x0 + 6 * i + c;
                 cell->y[y0 + r][x] = (c < 5 && (row >> (4 - c)) & 1) ? 235 : background;
@@ -484,7 +483,7 @@ static void draw_text(cell_t *cell, int32_t x0, int32_t y0, const char *text, ui
 
 #define CAPTION_LUMA 70
 
-/// @brief Draw a grey caption tab under the picture: digits (also '-', '_', 'Z', ':' and spaces), 5x7 pixels each.
+/// @brief Draw a grey caption tab under the picture.
 /// @note The grey line under the whole picture and the tab's text show which picture a label is for.
 static void draw_caption(cell_t *cell, const char *text) {
     const int32_t len = strlen(text);

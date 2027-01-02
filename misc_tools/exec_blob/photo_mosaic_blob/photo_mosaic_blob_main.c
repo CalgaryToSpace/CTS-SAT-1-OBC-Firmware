@@ -30,8 +30,8 @@
 // CTS1+exec_blob_from_fs(blobs/photo_mosaic_v1.blob,0,camera/2026-12-23;2026-12-23;camera/2026-12-23/mosaic_2.jpg;from=041300;to=041930)!
 //
 // Reading the mosaic:
-//  - The first cell has the date and the number of photos. Then, 8 to a row and in time order,
-//    each photo has the HHMMSS of its file name under it.
+//  - The first cell has the date, time range and photo count. Then, 8 to a row and in time order,
+//    each photo has its UTC time under it (HH:MM:SSZ, from its file name).
 //  - Photos with a mean brightness of 40 or less are smoothed and brightened, each by its own
 //    amount, so brightness can't be compared between thumbnails.
 //  - Faint bands aren't always aurora: airglow at the horizon looks similar in tilted photos.
@@ -62,6 +62,7 @@ extern volatile uint8_t MPI_science_buffer_two[];
 
 extern int snprintf(char *buf, unsigned int size, const char *fmt, ...);
 extern int strlen(const char *s);
+extern char *strchr(const char *s, int c);
 extern int strcmp(const char *a, const char *b);
 extern int strncmp(const char *a, const char *b, unsigned int n);
 extern void *memcpy(void *dst, const void *src, unsigned int n);
@@ -83,6 +84,7 @@ static int32_t mosaic_read(void *file, uint8_t *buf, int32_t size) {
 #define PATH_BUF_LEN 128
 #define DATE_LEN 10 // YYYY-MM-DD
 #define TIME_LEN 6  // HHMMSS
+#define HHMMSS_PARTS(t) (unsigned)((t) / 10000), (unsigned)((t) / 100 % 100), (unsigned)((t) % 100)
 
 #define MPI_BUFFER_SIZE 20480 // Of each. Same as MPI_science_buffer_len.
 #define COLS 8
@@ -323,6 +325,22 @@ static void draw_photo(work_t *work, const args_t *args, const char *name, resul
     draw_caption(&work->cell, caption);
 }
 
+/// @brief Draw the first cell: the date, the time range and the number of photos.
+static void draw_title(cell_t *cell, const args_t *args, const char names[][PHOTO_NAME_LEN], const result_t *r) {
+    // If there were too many photos, this mosaic ends before the `to` that was asked for.
+    const uint32_t from = args->from;
+    const uint32_t to = (r->next >= 0) ? (uint32_t)photo_time(names[r->photo_count - 1], args->date) : args->to;
+
+    char text[16];
+    draw_text(cell, 8, 8, args->date, 0);
+    snprintf(text, sizeof(text), "%02u:%02u:%02uZ to", HHMMSS_PARTS(from));
+    draw_text(cell, 8, 24, text, 0);
+    snprintf(text, sizeof(text), "%02u:%02u:%02uZ", HHMMSS_PARTS(to));
+    draw_text(cell, 8, 36, text, 0);
+    snprintf(text, sizeof(text), "%ld pics", (long)r->photo_count);
+    draw_text(cell, 8, 52, text, 0);
+}
+
 /// @return 0, or a negative LFS error code.
 static int32_t write_out(lfs_file_t *file, const uint8_t *data, uint32_t len, result_t *r) {
     const int32_t written = lfs_file_write(&LFS_filesystem, file, data, len);
@@ -369,10 +387,7 @@ static int32_t write_mosaic(
             } else {
                 clear_cell(&work->cell);
                 if (i < 0) {
-                    char count[12];
-                    snprintf(count, sizeof(count), "%ld", (long)r->photo_count);
-                    draw_text(&work->cell, 8, 16, args->date, 0);
-                    draw_text(&work->cell, 8, 32, count, 0);
+                    draw_title(&work->cell, args, work->names, r);
                 }
             }
 
