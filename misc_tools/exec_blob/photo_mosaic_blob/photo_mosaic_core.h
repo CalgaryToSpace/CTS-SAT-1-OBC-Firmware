@@ -10,7 +10,7 @@
 //  - A lost downlink packet damages only the strips it carried, not the rest of the mosaic.
 //
 // The includer defines `static int32_t mosaic_read(void *file, uint8_t *buf, int32_t size)`, which
-// returns the bytes read (0 at the end of the file, negative on an error).
+// returns the bytes read (0 at the end of the file, negative on an error). It also declares memcpy and strlen.
 
 #ifndef PHOTO_MOSAIC_CORE_H
 #define PHOTO_MOSAIC_CORE_H
@@ -389,17 +389,14 @@ static uint8_t clamp_u8(int32_t v) {
 static void smooth_and_scale(
     uint8_t *plane, int32_t w, int32_t h, int32_t low_x16, int32_t gain, int32_t offset, uint16_t *histogram
 ) {
+    // The unsmoothed values of the previous and current lines, as the plane is overwritten on the way.
     uint8_t above[CELL_W];
     uint8_t here[CELL_W];
-    for (int32_t x = 0; x < w; x++) {
-        above[x] = plane[x];
-    }
+    memcpy(above, plane, w);
     for (int32_t r = 0; r < h; r++) {
         uint8_t *line = &plane[r * w];
         const uint8_t *below = (r + 1 < h) ? line + w : line;
-        for (int32_t x = 0; x < w; x++) {
-            here[x] = line[x];
-        }
+        memcpy(here, line, w);
         for (int32_t x = 0; x < w; x++) {
             const int32_t l = (x > 0) ? x - 1 : 0;
             const int32_t n = (x + 1 < w) ? x + 1 : x;
@@ -414,9 +411,7 @@ static void smooth_and_scale(
                 line[x] = clamp_u8(offset + (sum - low_x16) * gain / 16);
             }
         }
-        for (int32_t x = 0; x < w; x++) {
-            above[x] = here[x];
-        }
+        memcpy(above, here, w);
     }
 }
 
@@ -486,10 +481,7 @@ static void draw_text(cell_t *cell, int32_t x0, int32_t y0, const char *text, ui
 /// @brief Draw a grey caption tab under the picture: digits (also '-', '_' and spaces), 5x7 pixels each.
 /// @note The grey line under the whole picture and the tab's text show which picture a label is for.
 static void draw_caption(cell_t *cell, const char *text) {
-    int32_t len = 0;
-    while (text[len] != '\0') {
-        len++;
-    }
+    const int32_t len = strlen(text);
     const int32_t tab_w = (len > 0) ? 6 * len + 2 : 0;
     for (int32_t r = CELL_H - 8; r < CELL_H; r++) {
         for (int32_t x = 0; x < CELL_W; x++) {

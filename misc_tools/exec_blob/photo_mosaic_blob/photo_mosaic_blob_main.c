@@ -62,6 +62,10 @@ extern volatile uint8_t MPI_science_buffer_two[];
 
 extern int snprintf(char *buf, unsigned int size, const char *fmt, ...);
 extern int strlen(const char *s);
+extern int strcmp(const char *a, const char *b);
+extern int strncmp(const char *a, const char *b, unsigned int n);
+extern void *memcpy(void *dst, const void *src, unsigned int n);
+extern void *memmove(void *dst, const void *src, unsigned int n);
 extern void *memset(void *dst, int value, unsigned int n);
 extern void STM32_pet_watchdog(void);
 
@@ -162,12 +166,11 @@ static bool is_date(const char *s) {
 
 /// @return What follows "key=" in `token`, or NULL if it doesn't start with that.
 static const char *kwarg_value(const char *token, const char *key) {
-    while (*key != '\0') {
-        if (*token++ != *key++) {
-            return NULL;
-        }
+    const int32_t key_len = strlen(key);
+    if (strncmp(token, key, key_len) != 0 || token[key_len] != '=') {
+        return NULL;
     }
-    return (*token == '=') ? token + 1 : NULL;
+    return &token[key_len + 1];
 }
 
 /// @return NULL on success, or what's wrong.
@@ -234,22 +237,12 @@ static int32_t photo_time(const char *name, const char *date) {
     if (len < DATE_LEN + 1 + TIME_LEN + 4 || len >= PHOTO_NAME_LEN) {
         return -1;
     }
-    for (int32_t i = 0; i < DATE_LEN; i++) {
-        if (name[i] != date[i]) {
-            return -1;
-        }
-    }
-    const char *ext = &name[len - 4];
-    if (name[DATE_LEN] != '_' || ext[0] != '.' || ext[1] != 'j' || ext[2] != 'p' || ext[3] != 'g') {
+    const bool is_same_date = strncmp(name, date, DATE_LEN) == 0 && name[DATE_LEN] == '_';
+    const bool is_jpg = strcmp(&name[len - 4], ".jpg") == 0;
+    if (!is_same_date || !is_jpg) {
         return -1;
     }
     return parse_digits(&name[DATE_LEN + 1], TIME_LEN);
-}
-
-static void copy_name(char *dst, const char *src) {
-    for (int32_t i = 0; i < PHOTO_NAME_LEN; i++) {
-        dst[i] = src[i];
-    }
 }
 
 /// @brief Fill `names` with the first MAX_PHOTOS photos of the date and time range, in time order.
@@ -289,10 +282,11 @@ static int32_t find_photos(const args_t *args, char names[MAX_PHOTOS][PHOTO_NAME
         } else {
             r->photo_count++;
         }
-        for (int32_t i = r->photo_count - 1; i > at; i--) {
-            copy_name(names[i], names[i - 1]);
-        }
-        copy_name(names[at], info.name);
+
+        // Move the later names down one place (if full, the last one is dropped), then insert this one.
+        const int32_t later_count = r->photo_count - 1 - at;
+        memmove(names[at + 1], names[at], later_count * PHOTO_NAME_LEN);
+        memcpy(names[at], info.name, PHOTO_NAME_LEN);
     }
     lfs_dir_close(&LFS_filesystem, &dir);
     return err;
@@ -324,9 +318,8 @@ static void draw_photo(work_t *work, const args_t *args, const char *name, resul
     }
 
     char caption[TIME_LEN + 1];
-    for (int32_t i = 0; i < TIME_LEN; i++) {
-        caption[i] = name[DATE_LEN + 1 + i];
-    }
+    const char *time_in_name = &name[DATE_LEN + 1];
+    memcpy(caption, time_in_name, TIME_LEN);
     caption[TIME_LEN] = '\0';
     draw_caption(&work->cell, caption);
 }
