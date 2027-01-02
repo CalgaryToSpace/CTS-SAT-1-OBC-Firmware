@@ -6,8 +6,8 @@
 //
 // Args Format: <dir_path>;<date>;<out_path>[;kwarg=val]
 // - dir_path: directory with the photos (not its subdirectories).
-// - date: YYYY-MM-DD. Photos named YYYY-MM-DD_HHMMSS*.jpg with this date are used, as
-//     camera_capture_v2 and v3 name them.
+// - date: YYYY-MM-DD. Photos named YYYY-MM-DD_HHMMSS*.jpg with this date are used.
+//     That's our naming convention (UTC), set by the file name given to the camera_capture commands.
 // - out_path: the mosaic to write. It must not exist yet, so a typo can't replace a photo.
 // Supported kwargs:
 //  - from, to: HHMMSS. Only use photos from this time to that one, both included. Default: all day.
