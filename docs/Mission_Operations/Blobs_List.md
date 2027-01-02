@@ -22,6 +22,7 @@ The following is the list of blobs which are ready-to-use on FrontierSat.
 - [`blobs/gnss_bestxyzb_ring_v1.blob`](#blobsgnss_bestxyzb_ring_v1blob)
 - [`blobs/gnss_bestxyzb_ring_v2.blob` and `blobs/gnss_bestxyzb_ring_v3-dev.blob`](#blobsgnss_bestxyzb_ring_v2blob-and-blobsgnss_bestxyzb_ring_v3-devblob)
 - [`blobs/get_file_map_v1.blob`](#blobsget_file_map_v1blob)
+- [`blobs/zip_folder_v1.blob`](#blobszip_folder_v1blob)
 - [`blobs/get_stored_beacons_v1.blob`](#blobsget_stored_beacons_v1blob)
 - [`blobs/recover_i2c_v1.blob`](#blobsrecover_i2c_v1blob)
 - [`blobs/force_eps_watchdog_reset_v1.blob`](#blobsforce_eps_watchdog_reset_v1blob)
@@ -608,6 +609,45 @@ CTS1+exec_blob_from_fs(blobs/get_file_map_v1.blob,0,your_file.bin;minimum_null_l
     Each `crc16_map` key is a chunk's start offset; the chunk runs until the next key's offset (or the end of the file).
 2. The CRC16 is the same algorithm as the ADCS file CRC16 (ADCS Firmware ICD `CRC_Calc()`).
 3. If the response doesn't fit in the response buffer, it's silently cut off (incomplete JSON). Re-run with a larger `minimum_null_length` to fit fewer null ranges.
+
+
+## `blobs/zip_folder_v1.blob`
+
+Blob to pack the files in a folder into a single uncompressed `.zip` file, so that many small files (e.g., camera `.jpg` files) can be downlinked as one file.
+
+### Description
+
+```c
+// Args Format: <folder_path>;<output_zip_path>[;kwarg1=val;kwarg2=val]
+// - folder_path: Folder to read.
+// - output_zip_path: Must not exist yet, and must not be inside folder_path (when recursive=true, that
+//   includes its subfolders).
+// Supported kwargs:
+// - suffix_filter: Only include files with names ending in this (case-sensitive). Default: all files.
+// - recursive (default "false"): "true" includes the files in subfolders, up to 3 levels below folder_path.
+//   "false" ignores subfolders.
+```
+
+The response is tightly-packed JSON, like:
+
+```json
+{"action":"zip_folder_v1","folder":"camera/2026-11","zip":"camera/2026-11.zip","files_added":33,"files_failed":0,
+ "folders_skipped":0,"zip_size":1004321,"hit_time_limit":false,"last_file":"2026-11-17_023451.jpg","duration_ms":12345}
+```
+
+### Example Usage
+
+```
+CTS1+exec_blob_from_fs(blobs/zip_folder_v1.blob,0,camera/2026-11;camera/2026-11.zip;suffix_filter=.jpg)!
+CTS1+exec_blob_from_fs(blobs/zip_folder_v1.blob,0,camera;camera.zip;suffix_filter=.jpg;recursive=true)!
+```
+
+### Notes
+
+1. Blocks the telecommand executor while running. It stops adding files after 50 seconds (`"hit_time_limit":true`), but the `.zip` is still valid.
+2. If anything was left out (`files_failed`, `folders_skipped`, or `hit_time_limit`), the `.zip` contains a `_PARTIAL_ZIP.txt` file listing what was skipped, and why.
+3. The `.zip` contains a `_zip_info.json` file, with the time it was made and the settings used.
+4. The original files aren't deleted.
 
 
 ## `blobs/get_stored_beacons_v1.blob`
