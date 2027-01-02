@@ -317,10 +317,9 @@ static void draw_photo(work_t *work, const args_t *args, const char *name, resul
         brighten_if_dark(&work->cell, args->max_gain);
     }
 
-    char caption[TIME_LEN + 1];
+    char caption[sizeof("HH:MM:SSZ")]; // File names are in UTC.
     const char *time_in_name = &name[DATE_LEN + 1];
-    memcpy(caption, time_in_name, TIME_LEN);
-    caption[TIME_LEN] = '\0';
+    snprintf(caption, sizeof(caption), "%.2s:%.2s:%.2sZ", time_in_name, &time_in_name[2], &time_in_name[4]);
     draw_caption(&work->cell, caption);
 }
 

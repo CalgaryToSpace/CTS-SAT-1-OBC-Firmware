@@ -166,9 +166,9 @@ int main(int argc, char **argv) {
                 const char *name = base_name(photos[i]);
                 char text[16] = "";
                 if (strcmp(label, "time") == 0) {
-                    snprintf(text, sizeof(text), "%.6s", name + 11);
+                    snprintf(text, sizeof(text), "%.2s:%.2s:%.2sZ", name + 11, name + 13, name + 15);
                 } else if (strcmp(label, "datetime") == 0) {
-                    snprintf(text, sizeof(text), "%.2s%.2s_%.6s", name + 5, name + 8, name + 11);
+                    snprintf(text, sizeof(text), "%.2s%.2s_%.6sZ", name + 5, name + 8, name + 11);
                 } else if (strcmp(label, "number") == 0) {
                     snprintf(text, sizeof(text), "%d", i + 1);
                 }
