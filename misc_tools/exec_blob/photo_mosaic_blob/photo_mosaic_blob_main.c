@@ -1,33 +1,28 @@
-// This is a blob (executable) that makes one small JPEG, a mosaic of thumbnails, from a day's photos.
+// This is a blob (executable) that makes one small JPEG, a mosaic of thumbnails, from a folder of photos.
 //
 // Motivation: There can be 96 photos a day (8 auroral strips), at 6-10 KB each. The mosaic takes
 // about 500 bytes a photo, so one short downlink shows which photos are worth downlinking in full.
 // The UCalgary auroral cameras make a daily montage on site for the same reason.
 //
-// Args Format: <dir_path>;<date>;<out_path>[;kwarg=val]
-// - dir_path: directory with the photos (not its subdirectories).
-// - date: YYYY-MM-DD. Photos named YYYY-MM-DD_HHMMSS*.jpg with this date are used.
+// Args Format: <dir_path>;<out_path>[;kwarg=val]
+// - dir_path: directory with the photos (not its subdirectories). Uses those named YYYY-MM-DD_HHMMSS*.jpg.
 //     That's our naming convention (UTC), set by the file name given to the camera_capture commands.
 // - out_path: the mosaic to write. It must not exist yet, so a typo can't replace a photo.
 // Supported kwargs:
-//  - from, to: HHMMSS. Only use photos from this time to that one, both included. Default: all day.
 //  - quality: JPEG quality of the mosaic (1-95). Default: 40.
 //  - max_gain: The most a dark photo is brightened (1-32; 1: not at all). Default: 16.
 //
 // Response Format (JSON):
-// {"action":"photo_mosaic_v1","date":"2026-12-12","out":"<path>","result":0,"photos":37,"unreadable":0,
-//  "cut_off":0,"first":"081329","last":"222522","next":null,"rows":5,"bytes":17528,"ms":N}
+// {"action":"photo_mosaic_v1","out":"<path>","result":0,"photos":37,"unreadable":0,"cut_off":0,"left_out":0,
+//  "first":"2026-12-12_081329","last":"2026-12-12_222522","rows":5,"bytes":17528,"ms":N}
 // - result: 0, or a negative LFS error from writing the mosaic (which is then deleted).
 // - photos: thumbnails made, including unreadable ones (drawn grey: not a JPEG the camera
 //     writes, or too detailed to fit) and cut_off ones (the rest of the thumbnail is black).
-// - next: the `from` value that makes a second mosaic with the rest of the photos, or null when
-//     they all fit. There are more if over MAX_PHOTOS match, or after MAX_RUN_TIME_MS.
+// - left_out: the latest photos, if there are over MAX_PHOTOS or MAX_RUN_TIME_MS ran out.
 //
 // Usage Example:
 // After uplinking the blob as "blobs/photo_mosaic_v1.blob", run:
-// CTS1+exec_blob_from_fs(blobs/photo_mosaic_v1.blob,0,camera/2026-12-23;2026-12-23;camera/2026-12-23/mosaic_1.jpg)!
-// Only one strip of photos:
-// CTS1+exec_blob_from_fs(blobs/photo_mosaic_v1.blob,0,camera/2026-12-23;2026-12-23;camera/2026-12-23/mosaic_2.jpg;from=041300;to=041930)!
+// CTS1+exec_blob_from_fs(blobs/photo_mosaic_v1.blob,0,camera/2026-12-23;camera/2026-12-23/mosaic_1.jpg)!
 //
 // Reading the mosaic:
 //  - The first cell has the date, time range and photo count. Then, 8 to a row and in time order,
@@ -39,26 +34,21 @@
 //    can then draw the rest in the wrong place. See repair_mosaic() in host/photo_mosaic_proto.c.
 //
 // Notes:
-// 1. Borrows both MPI science buffers as working memory, so it refuses to run while MPI is on.
-//    Load the blob with where_to_load=0 (1 and 2 would load it into those buffers).
-// 2. Blocks the telecommand executor while it runs (at most about MAX_RUN_TIME_MS).
+// 1. Always use "0" as the second argument (i.e., always run with malloc).
+// 2. Uses about 40 kB of the FreeRTOS heap while it runs, and always frees it.
+// 3. Blocks the telecommand executor while it runs (at most about MAX_RUN_TIME_MS).
 
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
 
 #include "../lfs.h"
-#include "mpi/mpi_types.h"
 
 // Global variables defined in the firmware ELF (CTS-SAT-1_FW_rc3.elf).
 extern lfs_t LFS_filesystem;
 extern uint8_t LFS_is_lfs_mounted;
 extern volatile uint32_t TIME_uptime_ms_from_tim6;
 extern volatile uint32_t STM32_watchdog_uptime_last_pet_ms;
-extern volatile MPI_rx_mode_enum_t MPI_current_uart_rx_mode;
-extern uint8_t MPI_science_data_file_is_open;
-extern volatile uint8_t MPI_science_buffer_one[];
-extern volatile uint8_t MPI_science_buffer_two[];
 
 extern int snprintf(char *buf, unsigned int size, const char *fmt, ...);
 extern int strlen(const char *s);
@@ -69,6 +59,8 @@ extern void *memcpy(void *dst, const void *src, unsigned int n);
 extern void *memmove(void *dst, const void *src, unsigned int n);
 extern void *memset(void *dst, int value, unsigned int n);
 extern void STM32_pet_watchdog(void);
+extern void *pvPortMalloc(size_t xWantedSize);
+extern void vPortFree(void *pv);
 
 // lfs_file_*, lfs_dir_* and lfs_remove are declared in lfs.h; their definitions are resolved
 // against the firmware ELF at link time.
@@ -88,11 +80,12 @@ static int32_t mosaic_read(mosaic_file_t *file, uint8_t *buf, int32_t size) {
 #define PATH_BUF_LEN 128
 #define DATE_LEN 10 // YYYY-MM-DD
 #define TIME_LEN 6  // HHMMSS
-#define HHMMSS_PARTS(t) (unsigned)((t) / 10000), (unsigned)((t) / 100 % 100), (unsigned)((t) % 100)
+#define TIME_AT (DATE_LEN + 1) // Where the time starts in a photo's name.
+#define TIME_TEXT_SIZE sizeof("HH:MM:SSZ")
 
-#define MPI_BUFFER_SIZE 20480 // Of each. Same as MPI_science_buffer_len.
+#define ROW_BUF_SIZE 20480
 #define COLS 8
-#define MAX_ROWS 13
+#define MAX_ROWS 32
 #define MAX_PHOTOS (COLS * MAX_ROWS - 1) // The first cell is the title.
 #define PHOTO_NAME_LEN 32
 #define MAX_RUN_TIME_MS 40000
@@ -101,20 +94,18 @@ static int32_t mosaic_read(mosaic_file_t *file, uint8_t *buf, int32_t size) {
 // Room kept for each cell still to come in a row. A cell with only a caption takes about 200 bytes.
 #define BLANK_CELL_MAX_BYTES 400
 
-/// @brief Everything too big for the stack. Lives in the first MPI science buffer.
+/// @brief Everything too big for the stack. Allocated from the FreeRTOS heap.
 typedef struct {
     cell_t cell;
     jpeg_decoder_t decoder;
     encoder_t encoder;
     char names[MAX_PHOTOS][PHOTO_NAME_LEN]; // In time order.
+    uint8_t row_buf[ROW_BUF_SIZE];          // One row of cells, compressed.
 } work_t;
-_Static_assert(sizeof(work_t) <= MPI_BUFFER_SIZE, "work_t must fit in an MPI science buffer");
 
 typedef struct {
     char dir[PATH_BUF_LEN];
-    char date[DATE_LEN + 1];
     char out_path[PATH_BUF_LEN];
-    uint32_t from, to;
     uint32_t quality;
     uint32_t max_gain;
 } args_t;
@@ -124,7 +115,7 @@ typedef struct {
     int32_t drawn;
     int32_t unreadable;
     int32_t cut_off;
-    int32_t next;        // HHMMSS of the first photo left out, or -1.
+    int32_t found;       // Photos in the folder.
     int32_t rows;
     uint32_t bytes;
 } result_t;
@@ -167,13 +158,6 @@ static int32_t parse_digits(const char *s, int32_t len) {
     return value;
 }
 
-/// @brief Check that a string looks like YYYY-MM-DD.
-/// @return true if it does. The month and day aren't range-checked.
-static bool is_date(const char *s) {
-    return strlen(s) == DATE_LEN && parse_digits(s, 4) >= 0 && s[4] == '-'
-        && parse_digits(&s[5], 2) >= 0 && s[7] == '-' && parse_digits(&s[8], 2) >= 0;
-}
-
 /// @brief Get the value of a "key=value" token.
 /// @return What follows "key=" in `token`, or NULL if it doesn't start with that.
 static const char *kwarg_value(const char *token, const char *key) {
@@ -190,15 +174,10 @@ static const char *parse_args(const char *args_str, args_t *args) {
     if (!next_token(&args_str, args->dir, sizeof(args->dir))) {
         return "bad dir_path";
     }
-    if (!next_token(&args_str, args->date, sizeof(args->date)) || !is_date(args->date)) {
-        return "bad date (need YYYY-MM-DD)";
-    }
     if (!next_token(&args_str, args->out_path, sizeof(args->out_path))) {
         return "bad out_path";
     }
 
-    args->from = 0;
-    args->to = 235959;
     args->quality = 40;
     args->max_gain = 16;
     while (*args_str != '\0') {
@@ -208,20 +187,8 @@ static const char *parse_args(const char *args_str, args_t *args) {
         }
         const char *text;
         uint32_t *dst;
-        int32_t digits = 0;
-        uint32_t min = 1;
-        uint32_t max;
-        if ((text = kwarg_value(token, "from")) != NULL) {
-            dst = &args->from;
-            digits = TIME_LEN;
-            min = 0;
-            max = 235959;
-        } else if ((text = kwarg_value(token, "to")) != NULL) {
-            dst = &args->to;
-            digits = TIME_LEN;
-            min = 0;
-            max = 235959;
-        } else if ((text = kwarg_value(token, "quality")) != NULL) {
+        int32_t max;
+        if ((text = kwarg_value(token, "quality")) != NULL) {
             dst = &args->quality;
             max = 95;
         } else if ((text = kwarg_value(token, "max_gain")) != NULL) {
@@ -232,8 +199,8 @@ static const char *parse_args(const char *args_str, args_t *args) {
         }
 
         const int32_t len = strlen(text);
-        const int32_t value = (len >= 1 && len <= TIME_LEN) ? parse_digits(text, len) : -1;
-        if (value < (int32_t)min || value > (int32_t)max || (digits > 0 && len != digits)) {
+        const int32_t value = (len >= 1 && len <= 2) ? parse_digits(text, len) : -1;
+        if (value < 1 || value > max) {
             return "bad kwarg value";
         }
         *dst = value;
@@ -243,23 +210,22 @@ static const char *parse_args(const char *args_str, args_t *args) {
 
 // ==================== Finding the photos ====================
 
-/// @brief Get the time from a photo's file name.
-/// @return The photo's time as an HHMMSS number, or -1 if `name` isn't a photo of this date.
-static int32_t photo_time(const char *name, const char *date) {
+/// @brief Check that a file is named YYYY-MM-DD_HHMMSS*.jpg, and isn't too long for PHOTO_NAME_LEN.
+/// @return true if it is. The date and time aren't range-checked.
+static bool is_photo_name(const char *name) {
     const int32_t len = strlen(name);
-    if (len < DATE_LEN + 1 + TIME_LEN + 4 || len >= PHOTO_NAME_LEN) {
-        return -1;
+    if (len < TIME_AT + TIME_LEN + 4 || len >= PHOTO_NAME_LEN) {
+        return false;
     }
-    const bool is_same_date = strncmp(name, date, DATE_LEN) == 0 && name[DATE_LEN] == '_';
+    const bool has_date = parse_digits(name, 4) >= 0 && name[4] == '-' && parse_digits(&name[5], 2) >= 0
+        && name[7] == '-' && parse_digits(&name[8], 2) >= 0;
+    const bool has_time = name[DATE_LEN] == '_' && parse_digits(&name[TIME_AT], TIME_LEN) >= 0;
     const bool is_jpg = strcmp(&name[len - 4], ".jpg") == 0;
-    if (!is_same_date || !is_jpg) {
-        return -1;
-    }
-    return parse_digits(&name[DATE_LEN + 1], TIME_LEN);
+    return has_date && has_time && is_jpg;
 }
 
-/// @brief Fill `names` with the first MAX_PHOTOS photos of the date and time range, in time order.
-/// @param r Sets photo_count and next.
+/// @brief Fill `names` with the folder's first MAX_PHOTOS photos, in time order.
+/// @param r Sets photo_count and found.
 /// @return 0, or a negative LFS error code.
 static int32_t find_photos(const args_t *args, char names[MAX_PHOTOS][PHOTO_NAME_LEN], result_t *r) {
     lfs_dir_t dir;
@@ -270,29 +236,23 @@ static int32_t find_photos(const args_t *args, char names[MAX_PHOTOS][PHOTO_NAME
     }
 
     r->photo_count = 0;
-    r->next = -1;
+    r->found = 0;
     while ((err = lfs_dir_read(&LFS_filesystem, &dir, &info)) > 0) {
         pet_watchdog_if_due();
-        const int32_t time = (info.type == LFS_TYPE_REG) ? photo_time(info.name, args->date) : -1;
-        if (time < 0 || (uint32_t)time < args->from || (uint32_t)time > args->to) {
+        if (info.type != LFS_TYPE_REG || !is_photo_name(info.name)) {
             continue;
         }
+        r->found++;
 
-        // LittleFS lists names in order, so this nearly always adds to the end.
+        // The names sort in time order. LittleFS lists them that way, so this nearly always adds to the end.
         int32_t at = r->photo_count;
-        while (at > 0 && photo_time(names[at - 1], args->date) > time) {
+        while (at > 0 && strcmp(names[at - 1], info.name) > 0) {
             at--;
         }
-        int32_t left_out = -1;
-        if (r->photo_count == MAX_PHOTOS) {
-            left_out = (at == MAX_PHOTOS) ? time : photo_time(names[MAX_PHOTOS - 1], args->date);
-            if (r->next < 0 || left_out < r->next) {
-                r->next = left_out;
-            }
-            if (at == MAX_PHOTOS) {
-                continue;
-            }
-        } else {
+        if (at == MAX_PHOTOS) {
+            continue;
+        }
+        if (r->photo_count < MAX_PHOTOS) {
             r->photo_count++;
         }
 
@@ -306,6 +266,12 @@ static int32_t find_photos(const args_t *args, char names[MAX_PHOTOS][PHOTO_NAME
 }
 
 // ==================== Making the mosaic ====================
+
+/// @brief Get the time from a photo's name, as HH:MM:SSZ (names are in UTC).
+static void format_time(char dst[TIME_TEXT_SIZE], const char *name) {
+    const char *time = &name[TIME_AT];
+    snprintf(dst, TIME_TEXT_SIZE, "%.2s:%.2s:%.2sZ", time, &time[2], &time[4]);
+}
 
 /// @brief Draw one photo and its caption into the cell. A photo that can't be read is drawn grey.
 /// @param r Counts the photo if it's unreadable or cut off.
@@ -331,25 +297,32 @@ static void draw_photo(work_t *work, const args_t *args, const char *name, resul
         brighten_if_dark(&work->cell, args->max_gain);
     }
 
-    char caption[sizeof("HH:MM:SSZ")]; // File names are in UTC.
-    const char *time_in_name = &name[DATE_LEN + 1];
-    snprintf(caption, sizeof(caption), "%.2s:%.2s:%.2sZ", time_in_name, &time_in_name[2], &time_in_name[4]);
+    char caption[TIME_TEXT_SIZE];
+    format_time(caption, name);
     draw_caption(&work->cell, caption);
 }
 
-/// @brief Draw the first cell: the date, the time range and the number of photos.
-static void draw_title(cell_t *cell, const args_t *args, const char names[][PHOTO_NAME_LEN], const result_t *r) {
-    // If there were too many photos, this mosaic ends before the `to` that was asked for.
-    const uint32_t from = args->from;
-    const uint32_t to = (r->next >= 0) ? (uint32_t)photo_time(names[r->photo_count - 1], args->date) : args->to;
+/// @brief Draw the first cell: the date, the first and last photos' times, and the number of photos.
+/// @note The last photo's date is only shown if it's a different one.
+static void draw_title(cell_t *cell, const char names[][PHOTO_NAME_LEN], int32_t photo_count) {
+    const char *first = names[0];
+    const char *last = names[photo_count - 1];
+    const bool is_one_date = strncmp(first, last, DATE_LEN) == 0;
 
     char text[16];
-    draw_text(cell, 8, 8, args->date, 0);
-    snprintf(text, sizeof(text), "%02u:%02u:%02uZ to", HHMMSS_PARTS(from));
-    draw_text(cell, 8, 24, text, 0);
-    snprintf(text, sizeof(text), "%02u:%02u:%02uZ", HHMMSS_PARTS(to));
-    draw_text(cell, 8, 36, text, 0);
-    snprintf(text, sizeof(text), "%ld pics", (long)r->photo_count);
+    char time[TIME_TEXT_SIZE];
+    snprintf(text, sizeof(text), "%.10s", first);
+    draw_text(cell, 8, is_one_date ? 8 : 4, text, 0);
+    format_time(time, first);
+    snprintf(text, sizeof(text), "%s to", time);
+    draw_text(cell, 8, is_one_date ? 24 : 16, text, 0);
+    if (!is_one_date) {
+        snprintf(text, sizeof(text), "%.10s", last);
+        draw_text(cell, 8, 28, text, 0);
+    }
+    format_time(time, last);
+    draw_text(cell, 8, is_one_date ? 36 : 40, time, 0);
+    snprintf(text, sizeof(text), "%ld pics", (long)photo_count);
     draw_text(cell, 8, 52, text, 0);
 }
 
@@ -365,16 +338,16 @@ static int32_t write_out(lfs_file_t *file, const uint8_t *data, uint32_t len, re
 }
 
 /// @brief Draw and write the whole mosaic to the open file.
-/// @param row_buf The second MPI science buffer: holds one row of cells, compressed.
 /// @return 0, or a negative LFS error code.
 static int32_t write_mosaic(
-    lfs_file_t *file, work_t *work, uint8_t *row_buf, const args_t *args, uint32_t start_ms, result_t *r
+    lfs_file_t *file, work_t *work, const args_t *args, uint32_t start_ms, result_t *r
 ) {
     encoder_t *e = &work->encoder;
+    uint8_t *row_buf = work->row_buf;
     memset(e, 0, sizeof(*e));
     init_encoder(e, args->quality);
     e->out = row_buf;
-    e->out_size = MPI_BUFFER_SIZE;
+    e->out_size = ROW_BUF_SIZE;
     r->rows = (r->photo_count + 1 + COLS - 1) / COLS;
     write_mosaic_header(e, COLS * CELL_W, r->rows * CELL_H);
     int32_t err = write_out(file, row_buf, e->out_len, r);
@@ -391,7 +364,6 @@ static int32_t write_mosaic(
             if (name != NULL && !out_of_time && TIME_uptime_ms_from_tim6 - start_ms > MAX_RUN_TIME_MS) {
                 // The size is already in the header, so the remaining cells are left black.
                 out_of_time = true;
-                r->next = photo_time(name, args->date);
             }
 
             if (name != NULL && !out_of_time) {
@@ -400,7 +372,7 @@ static int32_t write_mosaic(
             } else {
                 clear_cell(&work->cell);
                 if (i < 0) {
-                    draw_title(&work->cell, args, work->names, r);
+                    draw_title(&work->cell, work->names, r->photo_count);
                 }
             }
 
@@ -410,7 +382,7 @@ static int32_t write_mosaic(
                     strip_start[col][strip] = e->out_len;
                     encode_cell_strip(e, &work->cell, strip);
                 }
-                if (e->out_len + (COLS - 1 - col) * BLANK_CELL_MAX_BYTES <= MPI_BUFFER_SIZE) {
+                if (e->out_len + (COLS - 1 - col) * BLANK_CELL_MAX_BYTES <= ROW_BUF_SIZE) {
                     break;
                 }
                 // Too detailed to fit at this quality: leave its picture out.
@@ -439,10 +411,56 @@ static int32_t write_mosaic(
     return (err == 0) ? write_out(file, end, 2, r) : err;
 }
 
+/// @brief Make the mosaic, and write the response. Doesn't allocate or free anything.
+/// @return 0 on success, >0 on error.
+static uint8_t make_mosaic(
+    const args_t *args, work_t *work, uint32_t start_ms, char *response_buf, unsigned short response_buf_len
+) {
+    result_t r = {0};
+    int32_t err = find_photos(args, work->names, &r);
+    if (err < 0) {
+        snprintf(response_buf, response_buf_len, "%s error: can't list %s (%ld)", BLOB_NAME, args->dir, (long)err);
+        return 1;
+    }
+    if (r.photo_count == 0) {
+        snprintf(response_buf, response_buf_len, "%s error: no photos in %s", BLOB_NAME, args->dir);
+        return 2;
+    }
+
+    lfs_file_t file;
+    err = lfs_file_open(&LFS_filesystem, &file, args->out_path, LFS_O_WRONLY | LFS_O_CREAT | LFS_O_EXCL);
+    if (err < 0) {
+        snprintf(
+            response_buf, response_buf_len, "%s error: can't create %s (%ld%s)",
+            BLOB_NAME, args->out_path, (long)err, (err == LFS_ERR_EXIST) ? ": it exists" : ""
+        );
+        return 3;
+    }
+    err = write_mosaic(&file, work, args, start_ms, &r);
+    const int32_t close_err = lfs_file_close(&LFS_filesystem, &file);
+    if (err == 0) {
+        err = close_err;
+    }
+    if (err < 0) {
+        // If this fails too, the first error is the one to report.
+        (void)lfs_remove(&LFS_filesystem, args->out_path);
+    }
+
+    const int32_t last = (r.drawn > 0) ? r.drawn - 1 : 0;
+    snprintf(
+        response_buf, response_buf_len,
+        "{\"action\":\"%s\",\"out\":\"%s\",\"result\":%ld,\"photos\":%ld,\"unreadable\":%ld,\"cut_off\":%ld,"
+        "\"left_out\":%ld,\"first\":\"%.17s\",\"last\":\"%.17s\",\"rows\":%ld,\"bytes\":%lu,\"ms\":%lu}",
+        BLOB_NAME, args->out_path, (long)err, (long)r.drawn, (long)r.unreadable, (long)r.cut_off,
+        (long)(r.found - r.drawn), work->names[0], work->names[last], (long)r.rows,
+        (unsigned long)r.bytes, (unsigned long)(TIME_uptime_ms_from_tim6 - start_ms)
+    );
+    return (err < 0) ? 4 : 0;
+}
+
 /// @brief Entry point of the blob. See the top of this file for the arguments and response.
 /// @return 0 on success, >0 on error.
-/// @note "hidden" makes &blob_main the address it was loaded at, not the one it was linked at.
-__attribute__((used, section(".text.entry"), visibility("hidden")))
+__attribute__((used, section(".text.entry")))
 uint8_t blob_main(
     const char *args_str,
     char *response_buf, unsigned short response_buf_len
@@ -459,62 +477,17 @@ uint8_t blob_main(
         snprintf(response_buf, response_buf_len, "%s error: LFS not mounted", BLOB_NAME);
         return 136;
     }
-    if (MPI_current_uart_rx_mode != MPI_RX_MODE_NOT_LISTENING_TO_MPI || MPI_science_data_file_is_open) {
-        snprintf(response_buf, response_buf_len, "%s error: MPI is on (its buffers are needed)", BLOB_NAME);
+
+    // The only allocation. Nothing may return between here and vPortFree().
+    work_t *work = (work_t *)pvPortMalloc(sizeof(work_t));
+    if (work == NULL) {
+        snprintf(
+            response_buf, response_buf_len, "%s error: pvPortMalloc failed (%lu bytes)",
+            BLOB_NAME, (unsigned long)sizeof(work_t)
+        );
         return 137;
     }
-    // where_to_load 1 or 2 puts this code in the buffers it's about to overwrite.
-    const uint32_t code_at = (uint32_t)(uintptr_t)&blob_main & ~1u;
-    const uint32_t buffer_one = (uint32_t)(uintptr_t)MPI_science_buffer_one;
-    const uint32_t buffer_two = (uint32_t)(uintptr_t)MPI_science_buffer_two;
-    if (code_at == buffer_one || code_at == buffer_two) {
-        snprintf(response_buf, response_buf_len, "%s error: need where_to_load=0", BLOB_NAME);
-        return 138;
-    }
-
-    work_t *work = (work_t *)MPI_science_buffer_one;
-    result_t r = {0};
-    int32_t err = find_photos(&args, work->names, &r);
-    if (err < 0) {
-        snprintf(response_buf, response_buf_len, "%s error: can't list %s (%ld)", BLOB_NAME, args.dir, (long)err);
-        return 1;
-    }
-    if (r.photo_count == 0) {
-        snprintf(response_buf, response_buf_len, "%s error: no photos match", BLOB_NAME);
-        return 2;
-    }
-
-    lfs_file_t file;
-    err = lfs_file_open(&LFS_filesystem, &file, args.out_path, LFS_O_WRONLY | LFS_O_CREAT | LFS_O_EXCL);
-    if (err < 0) {
-        snprintf(
-            response_buf, response_buf_len, "%s error: can't create %s (%ld%s)",
-            BLOB_NAME, args.out_path, (long)err, (err == LFS_ERR_EXIST) ? ": it exists" : ""
-        );
-        return 3;
-    }
-    err = write_mosaic(&file, work, (uint8_t *)MPI_science_buffer_two, &args, start_ms, &r);
-    const int32_t close_err = lfs_file_close(&LFS_filesystem, &file);
-    if (err == 0) {
-        err = close_err;
-    }
-    if (err < 0) {
-        // If this fails too, the first error is the one to report.
-        (void)lfs_remove(&LFS_filesystem, args.out_path);
-    }
-
-    char next[12] = "null";
-    if (r.next >= 0) {
-        snprintf(next, sizeof(next), "\"%06ld\"", (long)r.next);
-    }
-    const int32_t last = (r.drawn > 0) ? r.drawn - 1 : 0;
-    snprintf(
-        response_buf, response_buf_len,
-        "{\"action\":\"%s\",\"date\":\"%s\",\"out\":\"%s\",\"result\":%ld,\"photos\":%ld,\"unreadable\":%ld,"
-        "\"cut_off\":%ld,\"first\":\"%.6s\",\"last\":\"%.6s\",\"next\":%s,\"rows\":%ld,\"bytes\":%lu,\"ms\":%lu}",
-        BLOB_NAME, args.date, args.out_path, (long)err, (long)r.drawn, (long)r.unreadable,
-        (long)r.cut_off, &work->names[0][DATE_LEN + 1], &work->names[last][DATE_LEN + 1], next, (long)r.rows,
-        (unsigned long)r.bytes, (unsigned long)(TIME_uptime_ms_from_tim6 - start_ms)
-    );
-    return (err < 0) ? 4 : 0;
+    const uint8_t result = make_mosaic(&args, work, start_ms, response_buf, response_buf_len);
+    vPortFree(work);
+    return result;
 }

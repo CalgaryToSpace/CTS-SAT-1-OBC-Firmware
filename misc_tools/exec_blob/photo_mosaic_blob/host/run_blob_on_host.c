@@ -8,7 +8,7 @@
 //   READ_MS=<n>     Each file read takes n ms (default: 1)
 //   DISK_BYTES=<n>  Writing fails with "no space" after n bytes
 //   REVERSE=1       List directories in reverse order
-//   MPI_ON=1        MPI is recording
+//   MALLOC_FAIL=1   The FreeRTOS heap is full
 
 #include <dirent.h>
 #include <stdio.h>
@@ -20,24 +20,51 @@
 
 extern uint8_t blob_main(const char *args_str, char *response_buf, unsigned short response_buf_len);
 
-#define MPI_BUFFER_SIZE 20480
 #define GUARD 64
 
 lfs_t LFS_filesystem;
 uint8_t LFS_is_lfs_mounted = 1;
 volatile uint32_t TIME_uptime_ms_from_tim6 = 1000;
 volatile uint32_t STM32_watchdog_uptime_last_pet_ms = 1000;
-volatile int MPI_current_uart_rx_mode = 2; // MPI_RX_MODE_NOT_LISTENING_TO_MPI
-uint8_t MPI_science_data_file_is_open = 0;
-_Alignas(16) volatile uint8_t MPI_science_buffer_one[MPI_BUFFER_SIZE + GUARD];
-_Alignas(16) volatile uint8_t MPI_science_buffer_two[MPI_BUFFER_SIZE + GUARD];
 
 static const char *root;
 static uint32_t read_ms = 1, longest_unpetted_ms = 0;
 static long disk_bytes = -1;
 static int open_files = 0;
+static uint8_t *allocated = NULL; // The blob only makes one allocation at a time.
+static size_t allocated_size = 0;
 static struct { const void *key; FILE *f; } files[8];
 static struct { const void *key; struct dirent **list; int count, at; } listing;
+
+void *pvPortMalloc(size_t size) {
+    if (getenv("MALLOC_FAIL")) {
+        return NULL;
+    }
+    if (allocated != NULL) {
+        printf("PROBLEM: allocated twice\n");
+        exit(1);
+    }
+    // Old data in the memory, and a guard past its end.
+    allocated = malloc(size + GUARD);
+    allocated_size = size;
+    memset(allocated, 0xA5, size + GUARD);
+    return allocated;
+}
+
+void vPortFree(void *p) {
+    if (p == NULL || p != allocated) {
+        printf("PROBLEM: freed something that isn't allocated\n");
+        exit(1);
+    }
+    for (size_t i = allocated_size; i < allocated_size + GUARD; i++) {
+        if (allocated[i] != 0xA5) {
+            printf("PROBLEM: wrote past the end of the allocation\n");
+            exit(1);
+        }
+    }
+    free(allocated);
+    allocated = NULL;
+}
 
 void STM32_pet_watchdog(void) {
     const uint32_t gap = TIME_uptime_ms_from_tim6 - STM32_watchdog_uptime_last_pet_ms;
@@ -176,21 +203,12 @@ int main(int argc, char **argv) {
     if (getenv("DISK_BYTES")) {
         disk_bytes = atol(getenv("DISK_BYTES"));
     }
-    if (getenv("MPI_ON")) {
-        MPI_current_uart_rx_mode = 1;
-    }
-    // Old MPI data in the buffers, and a guard past the end of each.
-    memset((void *)MPI_science_buffer_one, 0xA5, sizeof(MPI_science_buffer_one));
-    memset((void *)MPI_science_buffer_two, 0xA5, sizeof(MPI_science_buffer_two));
 
     static char response[2048];
     const int code = blob_main(argv[2], response, sizeof(response));
     printf("code %d: %s\n", code, response);
-    for (int i = MPI_BUFFER_SIZE; i < MPI_BUFFER_SIZE + GUARD; i++) {
-        if (MPI_science_buffer_one[i] != 0xA5 || MPI_science_buffer_two[i] != 0xA5) {
-            printf("PROBLEM: wrote past the end of a buffer\n");
-            return 1;
-        }
+    if (allocated != NULL) {
+        printf("PROBLEM: memory wasn't freed\n");
     }
     if (open_files != 0) {
         printf("PROBLEM: %d files left open\n", open_files);

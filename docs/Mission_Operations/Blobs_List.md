@@ -1010,33 +1010,27 @@ This will produce `camera/2026-11/2026-11-17_023451.jpg`. The raw
 
 ## `blobs/photo_mosaic_v1.blob`
 
-* **Status**: Tested on a computer only. Not yet run on an OBC.
-* **Arguments**: `<dir_path>;<date>;<out_path>[;from=HHMMSS][;to=HHMMSS][;quality=40][;max_gain=16]`
+* **Arguments**: `<dir_path>;<out_path>[;quality=40][;max_gain=16]`
 
 ### Description
 
-Makes one small JPEG with a thumbnail of every photo from a day, to choose which photos are worth downlinking in full.
+Makes one small JPEG with a thumbnail of every photo in a folder, to choose which photos are worth downlinking in full.
 
-* Uses the photos directly in `dir_path` named `YYYY-MM-DD_HHMMSS*.jpg` with the given `date`. That's our naming convention (UTC), set by the file name given in the camera capture command, so photos named any other way are skipped.
-* The first cell has the date, the time range (`from` and `to`, or up to the last photo if they don't all fit) and the number of photos. The thumbnails follow, 8 to a row and in time order, each with its UTC time under it (`HH:MM:SSZ`, from its file name).
-* Dark photos are smoothed and brightened, each by its own amount, so that faint aurora shows. Don't compare brightness between thumbnails.
-* Takes about 500 bytes per photo, so 96 photos are about 45-55 kB (about 250 packets).
-* Holds up to 103 photos. If there are more, or after 40 seconds, `next` in the response is the `from` value for a second mosaic.
+* Only uses photos named `YYYY-MM-DD_HHMMSS*.jpg` (up to 31 characters), directly in `dir_path`.
+* Thumbnails are in time order, each with its UTC time. The first cell has the date, time range, and number of photos.
+* Dark photos are brightened, each by its own amount (up to `max_gain`, 1-32), so don't compare brightness between thumbnails.
+* Takes about 500 bytes per photo at the default `quality` (1-95).
+* Holds up to 255 photos. `left_out` in the response counts any that didn't fit, or weren't reached within 40 seconds.
 
 ### Example Usage
 
 ```
-// All photos from one day.
-CTS1+exec_blob_from_fs(blobs/photo_mosaic_v1.blob,0,camera/2026-12-23;2026-12-23;camera/2026-12-23/mosaic_1.jpg)!
+CTS1+exec_blob_from_fs(blobs/photo_mosaic_v1.blob,0,camera/2026-12-23;camera/2026-12-23/mosaic_1.jpg)!
 
-// Only the photos from 04:13:00 to 04:19:30 UTC.
-CTS1+exec_blob_from_fs(blobs/photo_mosaic_v1.blob,0,camera/2026-12-23;2026-12-23;camera/2026-12-23/mosaic_2.jpg;from=041300;to=041930)!
+// Higher quality (larger file), and without brightening dark photos.
+CTS1+exec_blob_from_fs(blobs/photo_mosaic_v1.blob,0,camera/2026-12-23;camera/2026-12-23/mosaic_2.jpg;quality=70;max_gain=1)!
 ```
 
 ### Notes
 
-1. Always use "0" as the second argument (i.e., always run with malloc). The blob refuses to run otherwise.
-2. It uses both MPI science buffers as working memory, and refuses to run while the MPI is on.
-3. It never overwrites a file: `out_path` must not exist yet.
-4. No other telecommand runs until it finishes, which can take up to about 40 seconds.
-5. If downlink packets are lost, only the 80x16 pixel strips they carried are damaged, but image viewers may then draw later strips in the wrong place. `repair_mosaic()` in `misc_tools/exec_blob/photo_mosaic_blob/host/photo_mosaic_proto.c` puts them back.
+1. It never overwrites a file: `out_path` must not exist yet.
