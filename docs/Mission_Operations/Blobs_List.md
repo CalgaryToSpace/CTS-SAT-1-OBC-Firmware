@@ -1020,7 +1020,7 @@ Makes one small JPEG with a thumbnail of every photo in a folder, to choose whic
 * Thumbnails are in time order, each with its UTC time. The first cell has the date, time range, and number of photos.
 * Dark photos are brightened, each by its own amount (up to `max_gain`, 1-32), so don't compare brightness between thumbnails.
 * Takes about 500 bytes per photo at the default `quality` (1-95).
-* Holds up to 255 photos. `left_out` in the response counts any that didn't fit, or weren't reached within 40 seconds.
+* Holds up to 255 photos. `left_out` in the response counts any that didn't fit, or weren't reached within 80 seconds.
 * The photos' file names are in the mosaic's EXIF metadata, in thumbnail order (e.g., `exiftool mosaic_2026-12-23.jpg`).
 
 ### Example Usage

@@ -41,7 +41,7 @@
 //
 // Notes:
 // 1. Always use "0" as the second argument (i.e., always run with malloc).
-// 2. Uses about 40 kB of the FreeRTOS heap while it runs, and always frees it.
+// 2. Uses about 42 kB of the FreeRTOS heap while it runs, and always frees it.
 // 3. Blocks the telecommand executor while it runs (at most about MAX_RUN_TIME_MS).
 
 #include <stdint.h>
@@ -89,14 +89,14 @@ static int32_t mosaic_read(mosaic_file_t *file, uint8_t *buf, int32_t size) {
 #define TIME_AT (DATE_LEN + 1) // Where the time starts in a photo's name.
 #define TIME_TEXT_SIZE sizeof("HH:MM:SSZ")
 
-#define EXIF_MAKE "CalgaryToSpace" // Same as camera_capture_v3.
+#define EXIF_MAKE "CalgaryToSpace" // Same as camera_capture blob.
 
 #define ROW_BUF_SIZE 20480
 #define COLS 8
 #define MAX_ROWS 32
 #define MAX_PHOTOS (COLS * MAX_ROWS - 1) // The first cell is the title.
 #define PHOTO_NAME_LEN 32
-#define MAX_RUN_TIME_MS 40000
+#define MAX_RUN_TIME_MS 80000
 // The STM32 IWDG must be petted at least every 16 s, and no more often than every 200 ms.
 #define WATCHDOG_PET_INTERVAL_MS 2000
 // Room kept for each cell still to come in a row. A cell with only a caption takes about 200 bytes.

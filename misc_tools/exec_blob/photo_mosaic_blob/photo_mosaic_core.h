@@ -11,7 +11,7 @@
 //
 // The includer defines the type `mosaic_file_t`, and
 // `static int32_t mosaic_read(mosaic_file_t *file, uint8_t *buf, int32_t size)`, which returns the
-// bytes read (0 at the end of the file, negative on an error). It also declares memcpy, strchr and strlen.
+// bytes read (0 at the end of the file, negative on an error). It also declares memcpy, memset, strchr and strlen.
 
 #ifndef INCLUDE_GUARD__PHOTO_MOSAIC_CORE_H
 #define INCLUDE_GUARD__PHOTO_MOSAIC_CORE_H
@@ -37,6 +37,7 @@ typedef struct {
 
 typedef struct {
     uint8_t vals[256];
+    uint16_t short_codes[256]; // For codes up to 8 bits, indexed by the next 8 bits: length << 8 | value. Else 0.
     int32_t maxcode[17]; // Indexed by code length (1-16); -1 if no codes of that length.
     uint16_t mincode[17];
     uint16_t valptr[17];
@@ -140,9 +141,16 @@ static bool read_huffman_tables(jpeg_decoder_t *j, int32_t length) {
 
         uint16_t code = 0;
         uint16_t k = 0;
+        memset(t->short_codes, 0, sizeof(t->short_codes));
         for (uint8_t len = 1; len <= 16; len++) {
             t->valptr[len] = k;
             t->mincode[len] = code;
+            // A short code is followed by any bits, so it fills every entry that starts with it.
+            for (int32_t i = 0; len <= 8 && i < counts[len]; i++) {
+                for (int32_t next_bits = 0; next_bits < (1 << (8 - len)); next_bits++) {
+                    t->short_codes[(((code + i) << (8 - len)) + next_bits) & 0xff] = (len << 8) | t->vals[k + i];
+                }
+            }
             code += counts[len];
             k += counts[len];
             t->maxcode[len] = counts[len] ? (int32_t)code - 1 : -1;
@@ -302,9 +310,29 @@ static uint32_t get_bits(jpeg_decoder_t *j, uint8_t count) {
     return (j->bits >> j->bit_count) & ((1u << count) - 1);
 }
 
+/// @brief Take as many bytes of picture data as fit into `bits`, so that most codes can be looked up at once.
+/// @note Stops before an 0xFF or the end of the buffer. get_bits() handles those, when it needs the bits.
+static void buffer_bits(jpeg_decoder_t *j) {
+    while (j->bit_count <= 24 && j->buf_pos < j->buf_len && j->buf[j->buf_pos] != 0xFF && !j->data_ended) {
+        j->bits = (j->bits << 8) | j->buf[j->buf_pos++];
+        j->bit_count += 8;
+    }
+}
+
 /// @brief Decode the next Huffman code.
 /// @return The code's value, or -1 if it's invalid.
 static int32_t decode_huffman(jpeg_decoder_t *j, const huffman_table_t *t) {
+    if (j->bit_count < 16) {
+        buffer_bits(j);
+    }
+    if (j->bit_count >= 8) {
+        const uint16_t found = t->short_codes[(j->bits >> (j->bit_count - 8)) & 0xff];
+        if (found != 0) {
+            j->bit_count -= found >> 8;
+            return found & 0xff;
+        }
+    }
+
     int32_t code = get_bits(j, 1);
     for (uint8_t len = 1; len <= 16; len++) {
         if (code <= t->maxcode[len]) {
@@ -712,43 +740,44 @@ static uint8_t bit_size(int32_t v) {
 /// @param dc_pred The component's previous DC value. Updated to this block's.
 /// @note Integer maths only, so the satellite and a computer make exactly the same file.
 static void encode_block(encoder_t *e, const uint8_t *pixels, int32_t stride, int32_t table, int32_t *dc_pred) {
-    // 4096 cos(k pi / 16) for k = 0-7, with 4096 / sqrt(2) at 0.
-    static const int16_t COS16[8] = {2896, 4017, 3784, 3406, 2896, 2276, 1567, 799};
-    int16_t basis[8][8];
-    for (int32_t u = 0; u < 8; u++) {
-        for (int32_t x = 0; x < 8; x++) {
-            // cos((2x + 1) u pi / 16), folded into the first quarter turn.
-            int32_t k = ((2 * x + 1) * u) & 31;
-            if (k > 16) {
-                k = 32 - k;
-            }
-            const bool negative = (k > 8);
-            if (negative) {
-                k = 16 - k;
-            }
-            const int32_t c = (k == 8) ? 0 : COS16[k];
-            basis[u][x] = negative ? -c : c;
-        }
-    }
+    // 4096 cos((2x + 1) u pi / 16) for x = 0-3, or 4096 / sqrt(2) for u = 0. For x = 4-7, it's the same
+    // backwards (negated for odd u), so opposite pixels are added (or subtracted) first.
+    static const int16_t BASIS[8][4] = {
+        {2896, 2896, 2896, 2896}, {4017, 3406, 2276, 799}, {3784, 1567, -1567, -3784}, {3406, -799, -4017, -2276},
+        {2896, -2896, -2896, 2896}, {2276, -4017, 799, 3406}, {1567, -3784, 3784, -1567}, {799, -2276, 3406, -4017},
+    };
+    int32_t sums[4];
+    int32_t differences[4];
     int32_t rows[8][8]; // Scaled by 32. Up to 2^15.
     for (int32_t r = 0; r < 8; r++) {
+        const uint8_t *line = &pixels[r * stride];
+        for (int32_t x = 0; x < 4; x++) {
+            sums[x] = line[x] + line[7 - x] - 2 * 128;
+            differences[x] = line[x] - line[7 - x];
+        }
         for (int32_t u = 0; u < 8; u++) {
-            int32_t s = 64;
-            for (int32_t x = 0; x < 8; x++) {
-                s += ((int32_t)pixels[r * stride + x] - 128) * basis[u][x];
-            }
-            rows[r][u] = s >> 7;
+            const int32_t *in = (u & 1) ? differences : sums;
+            const int16_t *b = BASIS[u];
+            rows[r][u] = (64 + in[0] * b[0] + in[1] * b[1] + in[2] * b[2] + in[3] * b[3]) >> 7;
         }
     }
     int32_t coefs[64];
-    for (int32_t v = 0; v < 8; v++) {
-        for (int32_t u = 0; u < 8; u++) {
-            int32_t s = 0; // Scaled by 32 * 4096, and by 4 for the transform. Up to 2^30.
-            for (int32_t r = 0; r < 8; r++) {
-                s += rows[r][u] * basis[v][r];
+    for (int32_t u = 0; u < 8; u++) {
+        for (int32_t r = 0; r < 4; r++) {
+            sums[r] = rows[r][u] + rows[7 - r][u];
+            differences[r] = rows[r][u] - rows[7 - r][u];
+        }
+        for (int32_t v = 0; v < 8; v++) {
+            const int32_t *in = (v & 1) ? differences : sums;
+            const int16_t *b = BASIS[v];
+            // Scaled by 32 * 4096, and by 4 for the transform. Up to 2^30.
+            const int32_t s = in[0] * b[0] + in[1] * b[1] + in[2] * b[2] + in[3] * b[3];
+            const int32_t half_divisor = (int32_t)e->quant[table][8 * v + u] << 18;
+            if (s > -half_divisor && s < half_divisor) {
+                coefs[8 * v + u] = 0; // Most are, and dividing is slow.
+            } else {
+                coefs[8 * v + u] = (s + ((s < 0) ? -half_divisor : half_divisor)) / (2 * half_divisor);
             }
-            const int32_t divisor = (int32_t)e->quant[table][8 * v + u] << 19;
-            coefs[8 * v + u] = (s + ((s < 0) ? -(divisor / 2) : divisor / 2)) / divisor;
         }
     }
 
