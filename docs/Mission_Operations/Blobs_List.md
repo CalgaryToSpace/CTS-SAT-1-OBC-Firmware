@@ -30,6 +30,7 @@ The following is the list of blobs which are ready-to-use on FrontierSat.
 - [`blobs/analyze_mpi_data_v{1,2}.blob`](#blobsanalyze_mpi_data_v12blob)
 - [`blobs/adcs_tweak_config_v1.blob`](#blobsadcs_tweak_config_v1blob)
 - [`blobs/camera_capture_v3.blob`](#blobscamera_capture_v3blob)
+- [`blobs/photo_mosaic_v1.blob`](#blobsphoto_mosaic_v1blob)
 
 ## `blobs/hello_world_v1.blob`
 
@@ -1034,3 +1035,31 @@ This will produce `camera/2026-11/2026-11-17_023451.jpg`. The raw
     * Feature: The camera's final `@FACE` telemetry sentence is decoded into `"cam_telemetry"` in the response (image sentence count, sync tries, exact JPEG size, input/core voltage (`_mV`) and current (`_mA`), baud rate, camera firmware version), and added as `"cam_telemetry"` to the metadata JSON in the `.jpg`'s EXIF ImageDescription.
     * Feature: The capture ends as soon as the `@FACE` sentence arrives (`"end_reason":"telemetry_received"`), instead of waiting out the 2 s idle timeout.
     * Feature: `"complete"` in `"jpg_result"`: true only when every sentence `@FACE` announced arrived in order and the data matches its JPEG size. The camera's padding after the end of the JPEG is then trimmed off, and only then is the `.img` deleted.
+
+## `blobs/photo_mosaic_v1.blob`
+
+* **Arguments**: `<dir_path>;<out_path>[;quality=40][;max_gain=16]`
+
+### Description
+
+Makes one small JPEG with a thumbnail of every photo in a folder, to choose which photos are worth downlinking in full.
+
+* Only uses photos named `YYYY-MM-DD_HHMMSS*.jpg` (up to 31 characters), directly in `dir_path`.
+* Thumbnails are in time order, each with its UTC time. The first cell has the date, time range, and number of photos.
+* Dark photos are brightened, each by its own amount (up to `max_gain`, 1-32), so don't compare brightness between thumbnails.
+* Takes about 500 bytes per photo at the default `quality` (1-95).
+* Holds up to 255 photos. `left_out` in the response counts any that didn't fit, or weren't reached within 80 seconds.
+* The photos' file names are in the mosaic's EXIF metadata, in thumbnail order (e.g., `exiftool mosaic_2026-12-23.jpg`).
+
+### Example Usage
+
+```
+CTS1+exec_blob_from_fs(blobs/photo_mosaic_v1.blob,0,camera/2026-12-23;camera/2026-12-23/mosaic_2026-12-23.jpg)!
+
+// Higher quality (larger file), and without brightening dark photos.
+CTS1+exec_blob_from_fs(blobs/photo_mosaic_v1.blob,0,camera/2026-12-23;camera/2026-12-23/mosaic_2026-12-23_qual70_gain1.jpg;quality=70;max_gain=1)!
+```
+
+### Notes
+
+1. It never overwrites a file: `out_path` must not exist yet.
