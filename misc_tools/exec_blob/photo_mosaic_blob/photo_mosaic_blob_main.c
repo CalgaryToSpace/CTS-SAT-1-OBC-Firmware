@@ -73,8 +73,12 @@ extern void STM32_pet_watchdog(void);
 // lfs_file_*, lfs_dir_* and lfs_remove are declared in lfs.h; their definitions are resolved
 // against the firmware ELF at link time.
 
-static int32_t mosaic_read(void *file, uint8_t *buf, int32_t size) {
-    return lfs_file_read(&LFS_filesystem, (lfs_file_t *)file, buf, size);
+typedef lfs_file_t mosaic_file_t;
+
+/// @brief Read from an open photo, for photo_mosaic_core.h.
+/// @return Bytes read (0 at the end of the file), or a negative LFS error code.
+static int32_t mosaic_read(mosaic_file_t *file, uint8_t *buf, int32_t size) {
+    return lfs_file_read(&LFS_filesystem, file, buf, size);
 }
 
 #include "photo_mosaic_core.h"
@@ -125,6 +129,7 @@ typedef struct {
     uint32_t bytes;
 } result_t;
 
+/// @brief Pet the watchdog if WATCHDOG_PET_INTERVAL_MS have passed since it was last petted.
 static void pet_watchdog_if_due(void) {
     if (TIME_uptime_ms_from_tim6 - STM32_watchdog_uptime_last_pet_ms >= WATCHDOG_PET_INTERVAL_MS) {
         STM32_pet_watchdog();
@@ -149,6 +154,7 @@ static bool next_token(const char **src, char *dst, uint32_t dst_size) {
     return n > 0;
 }
 
+/// @brief Parse a fixed-length number.
 /// @return The number in the first `len` characters of `s`, or -1 if they aren't all digits.
 static int32_t parse_digits(const char *s, int32_t len) {
     int32_t value = 0;
@@ -161,11 +167,14 @@ static int32_t parse_digits(const char *s, int32_t len) {
     return value;
 }
 
+/// @brief Check that a string looks like YYYY-MM-DD.
+/// @return true if it does. The month and day aren't range-checked.
 static bool is_date(const char *s) {
     return strlen(s) == DATE_LEN && parse_digits(s, 4) >= 0 && s[4] == '-'
         && parse_digits(&s[5], 2) >= 0 && s[7] == '-' && parse_digits(&s[8], 2) >= 0;
 }
 
+/// @brief Get the value of a "key=value" token.
 /// @return What follows "key=" in `token`, or NULL if it doesn't start with that.
 static const char *kwarg_value(const char *token, const char *key) {
     const int32_t key_len = strlen(key);
@@ -175,6 +184,7 @@ static const char *kwarg_value(const char *token, const char *key) {
     return &token[key_len + 1];
 }
 
+/// @brief Parse the blob's arguments, and fill in the defaults.
 /// @return NULL on success, or what's wrong.
 static const char *parse_args(const char *args_str, args_t *args) {
     if (!next_token(&args_str, args->dir, sizeof(args->dir))) {
@@ -233,6 +243,7 @@ static const char *parse_args(const char *args_str, args_t *args) {
 
 // ==================== Finding the photos ====================
 
+/// @brief Get the time from a photo's file name.
 /// @return The photo's time as an HHMMSS number, or -1 if `name` isn't a photo of this date.
 static int32_t photo_time(const char *name, const char *date) {
     const int32_t len = strlen(name);
@@ -290,13 +301,14 @@ static int32_t find_photos(const args_t *args, char names[MAX_PHOTOS][PHOTO_NAME
         memmove(names[at + 1], names[at], later_count * PHOTO_NAME_LEN);
         memcpy(names[at], info.name, PHOTO_NAME_LEN);
     }
-    lfs_dir_close(&LFS_filesystem, &dir);
-    return err;
+    const int32_t close_err = lfs_dir_close(&LFS_filesystem, &dir);
+    return (err < 0) ? err : close_err;
 }
 
 // ==================== Making the mosaic ====================
 
-/// @brief Draw one photo and its caption into the cell.
+/// @brief Draw one photo and its caption into the cell. A photo that can't be read is drawn grey.
+/// @param r Counts the photo if it's unreadable or cut off.
 static void draw_photo(work_t *work, const args_t *args, const char *name, result_t *r) {
     char path[PATH_BUF_LEN + PHOTO_NAME_LEN];
     snprintf(path, sizeof(path), "%s/%s", args->dir, name);
@@ -307,7 +319,7 @@ static void draw_photo(work_t *work, const args_t *args, const char *name, resul
         memset(&work->decoder, 0, sizeof(work->decoder));
         work->decoder.file = &file;
         percent = read_thumbnail(&work->decoder, &work->cell);
-        lfs_file_close(&LFS_filesystem, &file);
+        (void)lfs_file_close(&LFS_filesystem, &file); // Only read from, so a failed close loses nothing.
     }
     if (percent < 0) {
         r->unreadable++;
@@ -341,6 +353,7 @@ static void draw_title(cell_t *cell, const args_t *args, const char names[][PHOT
     draw_text(cell, 8, 52, text, 0);
 }
 
+/// @brief Add data to the mosaic file, and count it in `r->bytes`.
 /// @return 0, or a negative LFS error code.
 static int32_t write_out(lfs_file_t *file, const uint8_t *data, uint32_t len, result_t *r) {
     const int32_t written = lfs_file_write(&LFS_filesystem, file, data, len);
@@ -426,7 +439,9 @@ static int32_t write_mosaic(
     return (err == 0) ? write_out(file, end, 2, r) : err;
 }
 
-// "hidden" makes &blob_main the address it was loaded at, not the one it was linked at.
+/// @brief Entry point of the blob. See the top of this file for the arguments and response.
+/// @return 0 on success, >0 on error.
+/// @note "hidden" makes &blob_main the address it was loaded at, not the one it was linked at.
 __attribute__((used, section(".text.entry"), visibility("hidden")))
 uint8_t blob_main(
     const char *args_str,
@@ -484,7 +499,8 @@ uint8_t blob_main(
         err = close_err;
     }
     if (err < 0) {
-        lfs_remove(&LFS_filesystem, args.out_path);
+        // If this fails too, the first error is the one to report.
+        (void)lfs_remove(&LFS_filesystem, args.out_path);
     }
 
     char next[12] = "null";

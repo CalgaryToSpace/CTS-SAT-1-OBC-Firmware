@@ -9,12 +9,12 @@
 //    one uncompressed cell is held in memory.
 //  - A lost downlink packet damages only the strips it carried, not the rest of the mosaic.
 //
-// The includer defines `static int32_t mosaic_read(void *file, uint8_t *buf, int32_t size)`, which
-// returns the bytes read (0 at the end of the file, negative on an error). It also declares
-// memcpy, strchr and strlen.
+// The includer defines the type `mosaic_file_t`, and
+// `static int32_t mosaic_read(mosaic_file_t *file, uint8_t *buf, int32_t size)`, which returns the
+// bytes read (0 at the end of the file, negative on an error). It also declares memcpy, strchr and strlen.
 
-#ifndef PHOTO_MOSAIC_CORE_H
-#define PHOTO_MOSAIC_CORE_H
+#ifndef INCLUDE_GUARD__PHOTO_MOSAIC_CORE_H
+#define INCLUDE_GUARD__PHOTO_MOSAIC_CORE_H
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -51,7 +51,7 @@ typedef struct {
 } jpeg_component_t;
 
 typedef struct {
-    void *file;
+    mosaic_file_t *file;
     uint8_t buf[MOSAIC_READ_BUFFER_SIZE];
     int32_t buf_len;
     int32_t buf_pos;
@@ -69,6 +69,8 @@ typedef struct {
     jpeg_component_t comps[3];
 } jpeg_decoder_t;
 
+/// @brief Read the next byte of the photo.
+/// @return The byte, or -1 at the end of the file or on a read error.
 static int32_t read_byte(jpeg_decoder_t *j) {
     if (j->buf_pos >= j->buf_len) {
         if (j->buf_len < 0) {
@@ -84,12 +86,16 @@ static int32_t read_byte(jpeg_decoder_t *j) {
     return j->buf[j->buf_pos++];
 }
 
+/// @brief Read the next two bytes of the photo, as a big-endian number.
+/// @return The number, or -1 at the end of the file or on a read error.
 static int32_t read_u16(jpeg_decoder_t *j) {
     const int32_t hi = read_byte(j);
     const int32_t lo = read_byte(j);
     return (hi < 0 || lo < 0) ? -1 : ((hi << 8) | lo);
 }
 
+/// @brief Skip the next `count` bytes of the photo.
+/// @return false if the file ends first.
 static bool skip_bytes(jpeg_decoder_t *j, int32_t count) {
     for (; count > 0; count--) {
         if (read_byte(j) < 0) {
@@ -99,6 +105,9 @@ static bool skip_bytes(jpeg_decoder_t *j, int32_t count) {
     return true;
 }
 
+/// @brief Read a DHT segment's tables into the decoder.
+/// @param length Bytes in the segment, after its length field.
+/// @return false if it's invalid or cut off.
 static bool read_huffman_tables(jpeg_decoder_t *j, int32_t length) {
     while (length > 0) {
         const int32_t class_and_id = read_byte(j);
@@ -145,6 +154,9 @@ static bool read_huffman_tables(jpeg_decoder_t *j, int32_t length) {
     return length == 0;
 }
 
+/// @brief Read a DQT segment, keeping only each table's DC entry.
+/// @param length Bytes in the segment, after its length field.
+/// @return false if it's invalid or cut off.
 static bool read_quantization_tables(jpeg_decoder_t *j, int32_t length) {
     while (length > 0) {
         const int32_t precision_and_id = read_byte(j);
@@ -162,6 +174,7 @@ static bool read_quantization_tables(jpeg_decoder_t *j, int32_t length) {
     return length == 0;
 }
 
+/// @brief Read the SOF segment: the photo's size and components.
 /// @return true for what the camera writes: 4:2:0 colour that fits a cell at 1/8 size.
 static bool read_frame_header(jpeg_decoder_t *j) {
     if (read_byte(j) != 8) {
@@ -191,6 +204,8 @@ static bool read_frame_header(jpeg_decoder_t *j) {
     return true;
 }
 
+/// @brief Read the SOS segment: which Huffman tables each component uses.
+/// @return false if it's invalid, or uses a table that wasn't defined.
 static bool read_scan_header(jpeg_decoder_t *j) {
     if (read_byte(j) != 3) {
         return false;
@@ -216,6 +231,8 @@ static bool read_scan_header(jpeg_decoder_t *j) {
     return skip_bytes(j, 3);
 }
 
+/// @brief Read everything before the picture data.
+/// @return false if it isn't a JPEG the camera writes.
 static bool read_headers(jpeg_decoder_t *j) {
     if (read_byte(j) != 0xFF || read_byte(j) != 0xD8) {
         return false;
@@ -263,6 +280,8 @@ static bool read_headers(jpeg_decoder_t *j) {
     }
 }
 
+/// @brief Take the next `count` bits of the picture data.
+/// @return The bits. They are 0 after the data ends, and then `data_ended` is set.
 static uint32_t get_bits(jpeg_decoder_t *j, uint8_t count) {
     while (j->bit_count < count) {
         int32_t byte = 0;
@@ -283,6 +302,8 @@ static uint32_t get_bits(jpeg_decoder_t *j, uint8_t count) {
     return (j->bits >> j->bit_count) & ((1u << count) - 1);
 }
 
+/// @brief Decode the next Huffman code.
+/// @return The code's value, or -1 if it's invalid.
 static int32_t decode_huffman(jpeg_decoder_t *j, const huffman_table_t *t) {
     int32_t code = get_bits(j, 1);
     for (uint8_t len = 1; len <= 16; len++) {
@@ -295,6 +316,7 @@ static int32_t decode_huffman(jpeg_decoder_t *j, const huffman_table_t *t) {
 }
 
 /// @brief Decode one 8x8 block to its average (0-255), skipping its AC coefficients.
+/// @return false if the data is invalid or ends.
 static bool decode_block_mean(jpeg_decoder_t *j, jpeg_component_t *c, uint8_t *mean) {
     const int32_t dc_size = decode_huffman(j, &j->dc_tables[c->td]);
     if (dc_size < 0 || dc_size > 11) {
@@ -559,6 +581,7 @@ typedef struct {
     uint8_t bit_count;
 } encoder_t;
 
+/// @brief Add a byte to the output. Past the end of the buffer, it's counted but not written.
 static void put_byte(encoder_t *e, uint8_t value) {
     if (e->out_len < e->out_size) {
         e->out[e->out_len] = value;
@@ -571,6 +594,11 @@ static void put_u16(encoder_t *e, uint16_t value) {
     put_byte(e, value & 0xff);
 }
 
+/// @brief Make the code and code length of every value in a Huffman table.
+/// @param counts Number of codes of each length, 1-16.
+/// @param vals The values, in code order.
+/// @param code_out Set to each value's code, indexed by value.
+/// @param len_out Set to each code's length in bits, indexed by value.
 static void build_codes(const uint8_t counts[16], const uint8_t *vals, uint16_t *code_out, uint8_t *len_out) {
     uint16_t code = 0;
     int32_t k = 0;
@@ -583,6 +611,7 @@ static void build_codes(const uint8_t counts[16], const uint8_t *vals, uint16_t 
     }
 }
 
+/// @brief Set up the quantization and Huffman tables. The caller sets the output buffer.
 /// @param quality 1-100, scaling the standard's tables as libjpeg does.
 static void init_encoder(encoder_t *e, int32_t quality) {
     const int32_t scale = (quality < 50) ? 5000 / quality : 200 - 2 * quality;
@@ -654,6 +683,7 @@ static void write_mosaic_header(encoder_t *e, int32_t width, int32_t height) {
     put_byte(e, 0);
 }
 
+/// @brief Add the low `count` bits of `value` to the picture data.
 static void put_bits(encoder_t *e, uint32_t value, uint8_t count) {
     e->bits = (e->bits << count) | value;
     e->bit_count += count;
@@ -667,6 +697,8 @@ static void put_bits(encoder_t *e, uint32_t value, uint8_t count) {
     }
 }
 
+/// @brief Count the bits needed for the magnitude of `v` (its JPEG size category).
+/// @return Number of bits (0 for 0).
 static uint8_t bit_size(int32_t v) {
     uint8_t n = 0;
     for (uint32_t a = (v < 0) ? -v : v; a > 0; a >>= 1) {
@@ -675,7 +707,10 @@ static uint8_t bit_size(int32_t v) {
     return n;
 }
 
+/// @brief Transform, quantize and encode one 8x8 block.
+/// @param stride Bytes from one line of `pixels` to the next.
 /// @param table 0: luma, 1: chroma.
+/// @param dc_pred The component's previous DC value. Updated to this block's.
 /// @note Integer maths only, so the satellite and a computer make exactly the same file.
 static void encode_block(encoder_t *e, const uint8_t *pixels, int32_t stride, int32_t table, int32_t *dc_pred) {
     // 4096 cos(k pi / 16) for k = 0-7, with 4096 / sqrt(2) at 0.
@@ -763,4 +798,4 @@ static void encode_cell_strip(encoder_t *e, const cell_t *cell, int32_t strip) {
     e->bits = 0;
 }
 
-#endif // PHOTO_MOSAIC_CORE_H
+#endif // INCLUDE_GUARD__PHOTO_MOSAIC_CORE_H

@@ -50,10 +50,13 @@ void STM32_pet_watchdog(void) {
     STM32_watchdog_uptime_last_pet_ms = TIME_uptime_ms_from_tim6;
 }
 
+/// @brief Put the root folder in front of a path on the satellite.
 static void full_path(char *dst, size_t size, const char *path) {
     snprintf(dst, size, "%s/%s", root, path);
 }
 
+/// @brief Get the real file behind an open LFS file. Exits if it isn't open.
+/// @return The file.
 static FILE *find(const void *key) {
     for (int i = 0; i < 8; i++) {
         if (files[i].key == key) {
@@ -121,6 +124,8 @@ int lfs_remove(lfs_t *lfs, const char *path) {
     return remove(p) == 0 ? 0 : LFS_ERR_NOENT;
 }
 
+/// @brief Compare names for scandir(), in reverse order.
+/// @return Negative, 0 or positive, like strcmp().
 static int reversed(const struct dirent **a, const struct dirent **b) {
     return strcmp((*b)->d_name, (*a)->d_name);
 }

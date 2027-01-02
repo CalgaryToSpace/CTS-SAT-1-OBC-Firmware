@@ -15,8 +15,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int32_t mosaic_read(void *file, uint8_t *buf, int32_t size) {
-    return (int32_t)fread(buf, 1, size, (FILE *)file);
+typedef FILE mosaic_file_t;
+
+/// @brief Read from an open photo, for photo_mosaic_core.h.
+/// @return Bytes read (0 at the end of the file or on an error).
+static int32_t mosaic_read(mosaic_file_t *file, uint8_t *buf, int32_t size) {
+    return (int32_t)fread(buf, 1, size, file);
 }
 
 #include "../photo_mosaic_core.h"
