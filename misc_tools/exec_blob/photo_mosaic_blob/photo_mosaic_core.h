@@ -625,10 +625,9 @@ static void init_encoder(encoder_t *e, int32_t quality) {
     }
 }
 
-/// @brief Write everything before the picture data. It depends only on the size and quality, so if
-///     its packets are lost, the ground can put it back.
+/// @brief Write everything between the JPEG's metadata and the picture data. It depends only on the
+///     size and quality, so if its packets are lost, the ground can put it back.
 static void write_mosaic_header(encoder_t *e, int32_t width, int32_t height) {
-    put_u16(e, 0xFFD8);
     for (int32_t t = 0; t < 2; t++) {
         put_u16(e, 0xFFDB);
         put_u16(e, 67);

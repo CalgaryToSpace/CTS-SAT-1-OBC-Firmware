@@ -73,6 +73,7 @@ int main(int argc, char **argv) {
     init_encoder(&e, quality);
     e.out = out;
     e.out_size = sizeof(out);
+    put_u16(&e, 0xFFD8);
     write_mosaic_header(&e, cols * CELL_W, rows * CELL_H);
 
     uint32_t marker = 0, max_row_bytes = 0;

@@ -22,7 +22,7 @@
 //
 // Usage Example:
 // After uplinking the blob as "blobs/photo_mosaic_v1.blob", run:
-// CTS1+exec_blob_from_fs(blobs/photo_mosaic_v1.blob,0,camera/2026-12-23;camera/2026-12-23/mosaic_1.jpg)!
+// CTS1+exec_blob_from_fs(blobs/photo_mosaic_v1.blob,0,camera/2026-12-23;camera/2026-12-23/mosaic_2026-12-23.jpg)!
 //
 // Reading the mosaic:
 //  - The first cell has the date, time range and photo count. Then, 8 to a row and in time order,
@@ -30,6 +30,12 @@
 //  - Photos with a mean brightness of 40 or less are smoothed and brightened, each by its own
 //    amount, so brightness can't be compared between thumbnails.
 //  - Faint bands aren't always aurora: airglow at the horizon looks similar in tilted photos.
+//  - The EXIF metadata (see it with `exiftool mosaic.jpg`) has the blob's name as Software, and
+//     ImageDescription: {"dir":"<dir_path>","quality":40,"max_gain":16,"files":["<name>",...]}, in
+//     the order of the thumbnails.
+//  - The last line of `strings mosaic.jpg` has the response's counts:
+//     {"photos":37,"unreadable":0,"cut_off":0,"left_out":0}. They're in a JPEG comment at the end of the
+//     file, because they aren't known until then. Most metadata tools don't look there.
 //  - A lost downlink packet damages only the 80x16 pixel strips it carried, but common JPEG viewers
 //    can then draw the rest in the wrong place.
 //
@@ -83,6 +89,8 @@ static int32_t mosaic_read(mosaic_file_t *file, uint8_t *buf, int32_t size) {
 #define TIME_AT (DATE_LEN + 1) // Where the time starts in a photo's name.
 #define TIME_TEXT_SIZE sizeof("HH:MM:SSZ")
 
+#define EXIF_MAKE "CalgaryToSpace" // Same as camera_capture_v3.
+
 #define ROW_BUF_SIZE 20480
 #define COLS 8
 #define MAX_ROWS 32
@@ -102,6 +110,7 @@ typedef struct {
     char names[MAX_PHOTOS][PHOTO_NAME_LEN]; // In time order.
     uint8_t row_buf[ROW_BUF_SIZE];          // One row of cells, compressed.
 } work_t;
+_Static_assert(MAX_PHOTOS * (PHOTO_NAME_LEN + 2) + 1024 <= ROW_BUF_SIZE, "The header must fit in row_buf");
 
 typedef struct {
     char dir[PATH_BUF_LEN];
@@ -337,6 +346,99 @@ static int32_t write_out(lfs_file_t *file, const uint8_t *data, uint32_t len, re
     return ((uint32_t)written == len) ? 0 : LFS_ERR_IO;
 }
 
+/// @brief Add text to the output, without a null terminator.
+static void put_text(encoder_t *e, const char *text) {
+    while (*text != '\0') {
+        put_byte(e, *text++);
+    }
+}
+
+/// @brief Replace a 16-bit number that's already in the output.
+static void patch_u16(encoder_t *e, uint32_t at, uint16_t value) {
+    e->out[at] = value >> 8;
+    e->out[at + 1] = value & 0xff;
+}
+
+/// @brief Add one text entry to the EXIF table.
+/// @param count Length of the text, including its null terminator.
+/// @param offset Where the text is, from the start of the TIFF header.
+static void put_exif_entry(encoder_t *e, uint16_t tag, uint16_t count, uint16_t offset) {
+    put_u16(e, tag);
+    put_u16(e, 2); // ASCII
+    put_u16(e, 0);
+    put_u16(e, count);
+    put_u16(e, 0);
+    put_u16(e, offset);
+}
+
+/// @brief Write the EXIF segment: who made the mosaic, its settings, and the photos' names.
+static void put_exif(encoder_t *e, const args_t *args, const char names[][PHOTO_NAME_LEN], int32_t photo_count) {
+    put_u16(e, 0xFFE1);
+    const uint32_t segment_start = e->out_len;
+    put_u16(e, 0); // Length, filled in below.
+    put_text(e, "Exif");
+    put_u16(e, 0);
+
+    // TIFF header: big-endian, with the table of entries right after it. Offsets count from here.
+    const uint32_t tiff_start = e->out_len;
+    put_text(e, "MM");
+    put_u16(e, 42);
+    put_u16(e, 0);
+    put_u16(e, 8);
+
+    // The texts follow the table. Each starts at an even offset.
+    const uint16_t make_offset = 8 + 2 + 3 * 12 + 4;
+    const uint16_t software_offset = make_offset + ((sizeof(EXIF_MAKE) + 1) & ~1u);
+    const uint16_t description_offset = software_offset + ((sizeof(BLOB_NAME) + 1) & ~1u);
+    put_u16(e, 3); // Number of entries. They must be in order of tag.
+    const uint32_t description_entry = e->out_len;
+    put_exif_entry(e, 0x010E, 0, description_offset); // ImageDescription. Length filled in below.
+    put_exif_entry(e, 0x010F, sizeof(EXIF_MAKE), make_offset);
+    put_exif_entry(e, 0x0131, sizeof(BLOB_NAME), software_offset);
+    put_u16(e, 0); // No second table.
+    put_u16(e, 0);
+
+    put_text(e, EXIF_MAKE);
+    while (e->out_len < tiff_start + software_offset) {
+        put_byte(e, 0);
+    }
+    put_text(e, BLOB_NAME);
+    while (e->out_len < tiff_start + description_offset) {
+        put_byte(e, 0);
+    }
+
+    char settings[48];
+    snprintf(
+        settings, sizeof(settings), "\",\"quality\":%lu,\"max_gain\":%lu,\"files\":[",
+        (unsigned long)args->quality, (unsigned long)args->max_gain
+    );
+    put_text(e, "{\"dir\":\"");
+    put_text(e, args->dir);
+    put_text(e, settings);
+    for (int32_t i = 0; i < photo_count; i++) {
+        put_text(e, (i == 0) ? "\"" : ",\"");
+        put_text(e, names[i]);
+        put_text(e, "\"");
+    }
+    put_text(e, "]}");
+    put_byte(e, 0);
+
+    patch_u16(e, description_entry + 6, e->out_len - tiff_start - description_offset);
+    patch_u16(e, segment_start, e->out_len - segment_start);
+}
+
+/// @brief Write the JPEG comment with the final counts.
+static void put_counts_comment(encoder_t *e, const result_t *r) {
+    char text[96];
+    snprintf(
+        text, sizeof(text), "{\"photos\":%ld,\"unreadable\":%ld,\"cut_off\":%ld,\"left_out\":%ld}",
+        (long)r->drawn, (long)r->unreadable, (long)r->cut_off, (long)(r->found - r->drawn)
+    );
+    put_u16(e, 0xFFFE);
+    put_u16(e, 2 + strlen(text));
+    put_text(e, text);
+}
+
 /// @brief Draw and write the whole mosaic to the open file.
 /// @return 0, or a negative LFS error code.
 static int32_t write_mosaic(
@@ -349,6 +451,8 @@ static int32_t write_mosaic(
     e->out = row_buf;
     e->out_size = ROW_BUF_SIZE;
     r->rows = (r->photo_count + 1 + COLS - 1) / COLS;
+    put_u16(e, 0xFFD8);
+    put_exif(e, args, work->names, r->photo_count);
     write_mosaic_header(e, COLS * CELL_W, r->rows * CELL_H);
     int32_t err = write_out(file, row_buf, e->out_len, r);
 
@@ -407,8 +511,13 @@ static int32_t write_mosaic(
             }
         }
     }
-    const uint8_t end[2] = {0xFF, 0xD9};
-    return (err == 0) ? write_out(file, end, 2, r) : err;
+    if (err < 0) {
+        return err;
+    }
+    e->out_len = 0;
+    put_counts_comment(e, r);
+    put_u16(e, 0xFFD9);
+    return write_out(file, row_buf, e->out_len, r);
 }
 
 /// @brief Make the mosaic, and write the response. Doesn't allocate or free anything.

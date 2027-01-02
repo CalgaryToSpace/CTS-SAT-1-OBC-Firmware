@@ -1021,14 +1021,15 @@ Makes one small JPEG with a thumbnail of every photo in a folder, to choose whic
 * Dark photos are brightened, each by its own amount (up to `max_gain`, 1-32), so don't compare brightness between thumbnails.
 * Takes about 500 bytes per photo at the default `quality` (1-95).
 * Holds up to 255 photos. `left_out` in the response counts any that didn't fit, or weren't reached within 40 seconds.
+* The photos' file names are in the mosaic's EXIF metadata, in thumbnail order (e.g., `exiftool mosaic_2026-12-23.jpg`).
 
 ### Example Usage
 
 ```
-CTS1+exec_blob_from_fs(blobs/photo_mosaic_v1.blob,0,camera/2026-12-23;camera/2026-12-23/mosaic_1.jpg)!
+CTS1+exec_blob_from_fs(blobs/photo_mosaic_v1.blob,0,camera/2026-12-23;camera/2026-12-23/mosaic_2026-12-23.jpg)!
 
 // Higher quality (larger file), and without brightening dark photos.
-CTS1+exec_blob_from_fs(blobs/photo_mosaic_v1.blob,0,camera/2026-12-23;camera/2026-12-23/mosaic_2.jpg;quality=70;max_gain=1)!
+CTS1+exec_blob_from_fs(blobs/photo_mosaic_v1.blob,0,camera/2026-12-23;camera/2026-12-23/mosaic_2026-12-23_qual70_gain1.jpg;quality=70;max_gain=1)!
 ```
 
 ### Notes
