@@ -31,7 +31,7 @@
 //    amount, so brightness can't be compared between thumbnails.
 //  - Faint bands aren't always aurora: airglow at the horizon looks similar in tilted photos.
 //  - A lost downlink packet damages only the 80x16 pixel strips it carried, but common JPEG viewers
-//    can then draw the rest in the wrong place. See repair_mosaic() in host/photo_mosaic_proto.c.
+//    can then draw the rest in the wrong place.
 //
 // Notes:
 // 1. Always use "0" as the second argument (i.e., always run with malloc).
