@@ -70,7 +70,9 @@ typedef struct {
 
 static int32_t read_byte(jpeg_decoder_t *j) {
     if (j->buf_pos >= j->buf_len) {
-        if (j->buf_len < 0) return -1;
+        if (j->buf_len < 0) {
+            return -1;
+        }
         j->buf_len = mosaic_read(j->file, j->buf, MOSAIC_READ_BUFFER_SIZE);
         j->buf_pos = 0;
         if (j->buf_len <= 0) {
@@ -89,7 +91,9 @@ static int32_t read_u16(jpeg_decoder_t *j) {
 
 static bool skip_bytes(jpeg_decoder_t *j, int32_t count) {
     for (; count > 0; count--) {
-        if (read_byte(j) < 0) return false;
+        if (read_byte(j) < 0) {
+            return false;
+        }
     }
     return true;
 }
@@ -97,7 +101,9 @@ static bool skip_bytes(jpeg_decoder_t *j, int32_t count) {
 static bool read_huffman_tables(jpeg_decoder_t *j, int32_t length) {
     while (length > 0) {
         const int32_t class_and_id = read_byte(j);
-        if (class_and_id < 0 || (class_and_id & 0x0f) > 1 || (class_and_id >> 4) > 1) return false;
+        if (class_and_id < 0 || (class_and_id & 0x0f) > 1 || (class_and_id >> 4) > 1) {
+            return false;
+        }
         const bool is_ac = (class_and_id >> 4) == 1;
         huffman_table_t *t = is_ac ? &j->ac_tables[class_and_id & 1] : &j->dc_tables[class_and_id & 1];
 
@@ -105,14 +111,20 @@ static bool read_huffman_tables(jpeg_decoder_t *j, int32_t length) {
         uint16_t total = 0;
         for (uint8_t len = 1; len <= 16; len++) {
             const int32_t c = read_byte(j);
-            if (c < 0) return false;
+            if (c < 0) {
+                return false;
+            }
             counts[len] = c;
             total += c;
         }
-        if (total > 256) return false;
+        if (total > 256) {
+            return false;
+        }
         for (uint16_t i = 0; i < total; i++) {
             const int32_t v = read_byte(j);
-            if (v < 0) return false;
+            if (v < 0) {
+                return false;
+            }
             t->vals[i] = v;
         }
 
@@ -135,10 +147,14 @@ static bool read_huffman_tables(jpeg_decoder_t *j, int32_t length) {
 static bool read_quantization_tables(jpeg_decoder_t *j, int32_t length) {
     while (length > 0) {
         const int32_t precision_and_id = read_byte(j);
-        if (precision_and_id < 0) return false;
+        if (precision_and_id < 0) {
+            return false;
+        }
         const bool is_16_bit = (precision_and_id >> 4) != 0;
         const int32_t q0 = is_16_bit ? read_u16(j) : read_byte(j);
-        if (q0 < 0 || !skip_bytes(j, 63 * (is_16_bit ? 2 : 1))) return false;
+        if (q0 < 0 || !skip_bytes(j, 63 * (is_16_bit ? 2 : 1))) {
+            return false;
+        }
         j->q0[precision_and_id & 3] = q0;
         length -= 1 + 64 * (is_16_bit ? 2 : 1);
     }
@@ -147,11 +163,17 @@ static bool read_quantization_tables(jpeg_decoder_t *j, int32_t length) {
 
 /// @return true for what the camera writes: 4:2:0 colour that fits a cell at 1/8 size.
 static bool read_frame_header(jpeg_decoder_t *j) {
-    if (read_byte(j) != 8) return false;
+    if (read_byte(j) != 8) {
+        return false;
+    }
     const int32_t height = read_u16(j);
     const int32_t width = read_u16(j);
-    if (height <= 0 || width <= 0 || read_byte(j) != 3) return false;
-    if (width > CELL_W * 8 || height > THUMB_H * 8) return false;
+    if (height <= 0 || width <= 0 || read_byte(j) != 3) {
+        return false;
+    }
+    if (width > CELL_W * 8 || height > THUMB_H * 8) {
+        return false;
+    }
     j->height = height;
     j->width = width;
     for (uint8_t i = 0; i < 3; i++) {
@@ -159,7 +181,9 @@ static bool read_frame_header(jpeg_decoder_t *j) {
         const int32_t id = read_byte(j);
         const int32_t sampling = read_byte(j);
         const int32_t tq = read_byte(j);
-        if (id < 0 || tq < 0 || tq > 3 || sampling != ((i == 0) ? 0x22 : 0x11)) return false;
+        if (id < 0 || tq < 0 || tq > 3 || sampling != ((i == 0) ? 0x22 : 0x11)) {
+            return false;
+        }
         c->id = id;
         c->tq = tq;
     }
@@ -167,44 +191,74 @@ static bool read_frame_header(jpeg_decoder_t *j) {
 }
 
 static bool read_scan_header(jpeg_decoder_t *j) {
-    if (read_byte(j) != 3) return false;
+    if (read_byte(j) != 3) {
+        return false;
+    }
     for (uint8_t i = 0; i < 3; i++) {
         const int32_t id = read_byte(j);
         const int32_t tables = read_byte(j);
-        if (id != j->comps[i].id || tables < 0) return false;
+        if (id != j->comps[i].id || tables < 0) {
+            return false;
+        }
         j->comps[i].td = tables >> 4;
         j->comps[i].ta = tables & 0x0f;
-        if (j->comps[i].td > 1 || j->comps[i].ta > 1) return false;
-        if (!(j->defined_tables & (1u << j->comps[i].td))) return false;
-        if (!(j->defined_tables & (1u << (2 + j->comps[i].ta)))) return false;
+        if (j->comps[i].td > 1 || j->comps[i].ta > 1) {
+            return false;
+        }
+        if (!(j->defined_tables & (1u << j->comps[i].td))) {
+            return false;
+        }
+        if (!(j->defined_tables & (1u << (2 + j->comps[i].ta)))) {
+            return false;
+        }
     }
     return skip_bytes(j, 3);
 }
 
 static bool read_headers(jpeg_decoder_t *j) {
-    if (read_byte(j) != 0xFF || read_byte(j) != 0xD8) return false;
+    if (read_byte(j) != 0xFF || read_byte(j) != 0xD8) {
+        return false;
+    }
     bool have_frame = false;
     while (true) {
-        if (read_byte(j) != 0xFF) return false;
+        if (read_byte(j) != 0xFF) {
+            return false;
+        }
         int32_t marker;
         do {
             marker = read_byte(j);
         } while (marker == 0xFF);
-        if (marker < 0 || marker == 0xD9) return false;
-        if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8)) continue;
+        if (marker < 0 || marker == 0xD9) {
+            return false;
+        }
+        if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8)) {
+            continue;
+        }
 
         const int32_t length = read_u16(j) - 2;
-        if (length < 0) return false;
+        if (length < 0) {
+            return false;
+        }
 
         bool ok;
-        if (marker == 0xC0 || marker == 0xC1) ok = have_frame = read_frame_header(j);
-        else if (marker == 0xC4) ok = read_huffman_tables(j, length);
-        else if (marker == 0xDB) ok = read_quantization_tables(j, length);
-        else if (marker == 0xDD) ok = (read_u16(j) == 0);
-        else if (marker == 0xDA) return have_frame && read_scan_header(j);
-        else if (marker >= 0xC2 && marker <= 0xCF) return false;
-        else ok = skip_bytes(j, length);
-        if (!ok) return false;
+        if (marker == 0xC0 || marker == 0xC1) {
+            ok = have_frame = read_frame_header(j);
+        } else if (marker == 0xC4) {
+            ok = read_huffman_tables(j, length);
+        } else if (marker == 0xDB) {
+            ok = read_quantization_tables(j, length);
+        } else if (marker == 0xDD) {
+            ok = (read_u16(j) == 0);
+        } else if (marker == 0xDA) {
+            return have_frame && read_scan_header(j);
+        } else if (marker >= 0xC2 && marker <= 0xCF) {
+            return false;
+        } else {
+            ok = skip_bytes(j, length);
+        }
+        if (!ok) {
+            return false;
+        }
     }
 }
 
@@ -213,7 +267,9 @@ static uint32_t get_bits(jpeg_decoder_t *j, uint8_t count) {
         int32_t byte = 0;
         if (!j->data_ended) {
             byte = read_byte(j);
-            if (byte == 0xFF && read_byte(j) != 0x00) byte = -1;
+            if (byte == 0xFF && read_byte(j) != 0x00) {
+                byte = -1;
+            }
             if (byte < 0) {
                 j->data_ended = true;
                 byte = 0;
@@ -229,7 +285,9 @@ static uint32_t get_bits(jpeg_decoder_t *j, uint8_t count) {
 static int32_t decode_huffman(jpeg_decoder_t *j, const huffman_table_t *t) {
     int32_t code = get_bits(j, 1);
     for (uint8_t len = 1; len <= 16; len++) {
-        if (code <= t->maxcode[len]) return t->vals[t->valptr[len] + code - t->mincode[len]];
+        if (code <= t->maxcode[len]) {
+            return t->vals[t->valptr[len] + code - t->mincode[len]];
+        }
         code = (code << 1) | get_bits(j, 1);
     }
     return -1;
@@ -238,18 +296,26 @@ static int32_t decode_huffman(jpeg_decoder_t *j, const huffman_table_t *t) {
 /// @brief Decode one 8x8 block to its average (0-255), skipping its AC coefficients.
 static bool decode_block_mean(jpeg_decoder_t *j, jpeg_component_t *c, uint8_t *mean) {
     const int32_t dc_size = decode_huffman(j, &j->dc_tables[c->td]);
-    if (dc_size < 0 || dc_size > 11) return false;
+    if (dc_size < 0 || dc_size > 11) {
+        return false;
+    }
     const int32_t dc_bits = get_bits(j, dc_size);
-    if (dc_size > 0) c->dc_pred += (dc_bits < (1 << (dc_size - 1))) ? dc_bits - (1 << dc_size) + 1 : dc_bits;
+    if (dc_size > 0) {
+        c->dc_pred += (dc_bits < (1 << (dc_size - 1))) ? dc_bits - (1 << dc_size) + 1 : dc_bits;
+    }
 
     const huffman_table_t *ac = &j->ac_tables[c->ta];
     for (uint8_t k = 1; k < 64;) {
         const int32_t run_size = decode_huffman(j, ac);
-        if (run_size < 0) return false;
+        if (run_size < 0) {
+            return false;
+        }
         const uint8_t run = run_size >> 4;
         const uint8_t size = run_size & 0x0f;
         if (size == 0) {
-            if (run != 15) break;
+            if (run != 15) {
+                break;
+            }
             k += 16;
         } else {
             get_bits(j, size);
@@ -286,7 +352,9 @@ static void grey_cell(cell_t *cell) {
 ///     isn't a JPEG the camera writes.
 static int32_t read_thumbnail(jpeg_decoder_t *j, cell_t *cell) {
     clear_cell(cell);
-    if (!read_headers(j)) return -1;
+    if (!read_headers(j)) {
+        return -1;
+    }
     const int32_t across = (j->width + 15) / 16;
     const int32_t total = across * ((j->height + 15) / 16);
     int32_t m = 0;
@@ -299,7 +367,9 @@ static int32_t read_thumbnail(jpeg_decoder_t *j, cell_t *cell) {
         }
         ok = ok && decode_block_mean(j, &j->comps[1], &cell->cb[my][mx]);
         ok = ok && decode_block_mean(j, &j->comps[2], &cell->cr[my][mx]);
-        if (!ok) break;
+        if (!ok) {
+            break;
+        }
     }
     return 100 * m / total;
 }
@@ -321,11 +391,15 @@ static void smooth_and_scale(
 ) {
     uint8_t above[CELL_W];
     uint8_t here[CELL_W];
-    for (int32_t x = 0; x < w; x++) above[x] = plane[x];
+    for (int32_t x = 0; x < w; x++) {
+        above[x] = plane[x];
+    }
     for (int32_t r = 0; r < h; r++) {
         uint8_t *line = &plane[r * w];
         const uint8_t *below = (r + 1 < h) ? line + w : line;
-        for (int32_t x = 0; x < w; x++) here[x] = line[x];
+        for (int32_t x = 0; x < w; x++) {
+            here[x] = line[x];
+        }
         for (int32_t x = 0; x < w; x++) {
             const int32_t l = (x > 0) ? x - 1 : 0;
             const int32_t n = (x + 1 < w) ? x + 1 : x;
@@ -334,10 +408,15 @@ static void smooth_and_scale(
             const int32_t below_n = (r + 1 < h) ? below[n] : here[n];
             const int32_t sum = above[l] + 2 * above[x] + above[n] + 2 * here[l] + 4 * here[x] + 2 * here[n]
                 + below_l + 2 * below_x + below_n;
-            if (histogram != NULL) histogram[(sum >> 2 > 255) ? 255 : sum >> 2]++;
-            else line[x] = clamp_u8(offset + (sum - low_x16) * gain / 16);
+            if (histogram != NULL) {
+                histogram[(sum >> 2 > 255) ? 255 : sum >> 2]++;
+            } else {
+                line[x] = clamp_u8(offset + (sum - low_x16) * gain / 16);
+            }
         }
-        for (int32_t x = 0; x < w; x++) above[x] = here[x];
+        for (int32_t x = 0; x < w; x++) {
+            above[x] = here[x];
+        }
     }
 }
 
@@ -346,10 +425,14 @@ static void smooth_and_scale(
 static int32_t brighten_if_dark(cell_t *cell, int32_t max_gain) {
     int32_t sum = 0;
     for (int32_t r = 0; r < THUMB_H; r++) {
-        for (int32_t x = 0; x < CELL_W; x++) sum += cell->y[r][x];
+        for (int32_t x = 0; x < CELL_W; x++) {
+            sum += cell->y[r][x];
+        }
     }
     const int32_t count = THUMB_H * CELL_W;
-    if (max_gain <= 1 || sum / count > DARK_MEAN_LUMA) return 1;
+    if (max_gain <= 1 || sum / count > DARK_MEAN_LUMA) {
+        return 1;
+    }
 
     // Scale between the darkest 5% and the brightest 3%, so that city lights don't set the scale.
     uint16_t histogram[256] = {0};
@@ -359,8 +442,12 @@ static int32_t brighten_if_dark(cell_t *cell, int32_t max_gain) {
     for (int32_t n = histogram[0]; n < count / 20; n += histogram[++low]) {}
     for (int32_t n = histogram[255]; n < count * 3 / 100; n += histogram[--high]) {}
     int32_t gain = 4 * 170 / ((high > low) ? high - low : 1);
-    if (gain < 1) gain = 1;
-    if (gain > max_gain) gain = max_gain;
+    if (gain < 1) {
+        gain = 1;
+    }
+    if (gain > max_gain) {
+        gain = max_gain;
+    }
 
     smooth_and_scale(&cell->y[0][0], CELL_W, THUMB_H, 4 * low, gain, BLACK_LEVEL, NULL);
     smooth_and_scale(&cell->cb[0][0], CELL_W / 2, THUMB_H / 2, 16 * 128, gain, 128, NULL);
@@ -400,11 +487,15 @@ static void draw_text(cell_t *cell, int32_t x0, int32_t y0, const char *text, ui
 /// @note The grey line under the whole picture and the tab's text show which picture a label is for.
 static void draw_caption(cell_t *cell, const char *text) {
     int32_t len = 0;
-    while (text[len] != '\0') len++;
+    while (text[len] != '\0') {
+        len++;
+    }
     const int32_t tab_w = (len > 0) ? 6 * len + 2 : 0;
     for (int32_t r = CELL_H - 8; r < CELL_H; r++) {
         for (int32_t x = 0; x < CELL_W; x++) {
-            if (x >= tab_w && r < THUMB_H) continue;
+            if (x >= tab_w && r < THUMB_H) {
+                continue;
+            }
             cell->y[r][x] = CAPTION_LUMA;
             cell->cb[r / 2][x / 2] = 128;
             cell->cr[r / 2][x / 2] = 128;
@@ -472,7 +563,9 @@ typedef struct {
 } encoder_t;
 
 static void put_byte(encoder_t *e, uint8_t value) {
-    if (e->out_len < e->out_size) e->out[e->out_len] = value;
+    if (e->out_len < e->out_size) {
+        e->out[e->out_len] = value;
+    }
     e->out_len++;
 }
 
@@ -514,7 +607,9 @@ static void write_mosaic_header(encoder_t *e, int32_t width, int32_t height) {
         put_u16(e, 0xFFDB);
         put_u16(e, 67);
         put_byte(e, t);
-        for (int32_t i = 0; i < 64; i++) put_byte(e, e->quant[t][ZIGZAG[i]]);
+        for (int32_t i = 0; i < 64; i++) {
+            put_byte(e, e->quant[t][ZIGZAG[i]]);
+        }
     }
     put_u16(e, 0xFFC0);
     put_u16(e, 17);
@@ -531,13 +626,21 @@ static void write_mosaic_header(encoder_t *e, int32_t width, int32_t height) {
         put_u16(e, 0xFFC4);
         put_u16(e, 2 + 17 + 12);
         put_byte(e, t);
-        for (int32_t i = 0; i < 16; i++) put_byte(e, DC_COUNTS[t][i]);
-        for (int32_t i = 0; i < 12; i++) put_byte(e, DC_VALS[i]);
+        for (int32_t i = 0; i < 16; i++) {
+            put_byte(e, DC_COUNTS[t][i]);
+        }
+        for (int32_t i = 0; i < 12; i++) {
+            put_byte(e, DC_VALS[i]);
+        }
         put_u16(e, 0xFFC4);
         put_u16(e, 2 + 17 + 162);
         put_byte(e, 0x10 | t);
-        for (int32_t i = 0; i < 16; i++) put_byte(e, AC_COUNTS[t][i]);
-        for (int32_t i = 0; i < 162; i++) put_byte(e, AC_VALS[t][i]);
+        for (int32_t i = 0; i < 16; i++) {
+            put_byte(e, AC_COUNTS[t][i]);
+        }
+        for (int32_t i = 0; i < 162; i++) {
+            put_byte(e, AC_VALS[t][i]);
+        }
     }
     put_u16(e, 0xFFDD);
     put_u16(e, 4);
@@ -561,13 +664,17 @@ static void put_bits(encoder_t *e, uint32_t value, uint8_t count) {
         e->bit_count -= 8;
         const uint8_t byte = (e->bits >> e->bit_count) & 0xff;
         put_byte(e, byte);
-        if (byte == 0xFF) put_byte(e, 0x00);
+        if (byte == 0xFF) {
+            put_byte(e, 0x00);
+        }
     }
 }
 
 static uint8_t bit_size(int32_t v) {
     uint8_t n = 0;
-    for (uint32_t a = (v < 0) ? -v : v; a > 0; a >>= 1) n++;
+    for (uint32_t a = (v < 0) ? -v : v; a > 0; a >>= 1) {
+        n++;
+    }
     return n;
 }
 
@@ -581,9 +688,13 @@ static void encode_block(encoder_t *e, const uint8_t *pixels, int32_t stride, in
         for (int32_t x = 0; x < 8; x++) {
             // cos((2x + 1) u pi / 16), folded into the first quarter turn.
             int32_t k = ((2 * x + 1) * u) & 31;
-            if (k > 16) k = 32 - k;
+            if (k > 16) {
+                k = 32 - k;
+            }
             const bool negative = (k > 8);
-            if (negative) k = 16 - k;
+            if (negative) {
+                k = 16 - k;
+            }
             const int32_t c = (k == 8) ? 0 : COS16[k];
             basis[u][x] = negative ? -c : c;
         }
@@ -592,7 +703,9 @@ static void encode_block(encoder_t *e, const uint8_t *pixels, int32_t stride, in
     for (int32_t r = 0; r < 8; r++) {
         for (int32_t u = 0; u < 8; u++) {
             int32_t s = 64;
-            for (int32_t x = 0; x < 8; x++) s += ((int32_t)pixels[r * stride + x] - 128) * basis[u][x];
+            for (int32_t x = 0; x < 8; x++) {
+                s += ((int32_t)pixels[r * stride + x] - 128) * basis[u][x];
+            }
             rows[r][u] = s >> 7;
         }
     }
@@ -600,7 +713,9 @@ static void encode_block(encoder_t *e, const uint8_t *pixels, int32_t stride, in
     for (int32_t v = 0; v < 8; v++) {
         for (int32_t u = 0; u < 8; u++) {
             int32_t s = 0; // Scaled by 32 * 4096, and by 4 for the transform. Up to 2^30.
-            for (int32_t r = 0; r < 8; r++) s += rows[r][u] * basis[v][r];
+            for (int32_t r = 0; r < 8; r++) {
+                s += rows[r][u] * basis[v][r];
+            }
             const int32_t divisor = (int32_t)e->quant[table][8 * v + u] << 19;
             coefs[8 * v + u] = (s + ((s < 0) ? -(divisor / 2) : divisor / 2)) / divisor;
         }
@@ -610,7 +725,9 @@ static void encode_block(encoder_t *e, const uint8_t *pixels, int32_t stride, in
     *dc_pred = coefs[0];
     uint8_t size = bit_size(diff);
     put_bits(e, e->dc_code[table][size], e->dc_len[table][size]);
-    if (size) put_bits(e, (diff < 0 ? diff - 1 : diff) & ((1 << size) - 1), size);
+    if (size) {
+        put_bits(e, (diff < 0 ? diff - 1 : diff) & ((1 << size) - 1), size);
+    }
 
     int32_t run = 0;
     for (int32_t i = 1; i < 64; i++) {
@@ -619,13 +736,17 @@ static void encode_block(encoder_t *e, const uint8_t *pixels, int32_t stride, in
             run++;
             continue;
         }
-        for (; run > 15; run -= 16) put_bits(e, e->ac_code[table][0xF0], e->ac_len[table][0xF0]);
+        for (; run > 15; run -= 16) {
+            put_bits(e, e->ac_code[table][0xF0], e->ac_len[table][0xF0]);
+        }
         size = bit_size(value);
         put_bits(e, e->ac_code[table][run << 4 | size], e->ac_len[table][run << 4 | size]);
         put_bits(e, (value < 0 ? value - 1 : value) & ((1 << size) - 1), size);
         run = 0;
     }
-    if (run > 0) put_bits(e, e->ac_code[table][0], e->ac_len[table][0]);
+    if (run > 0) {
+        put_bits(e, e->ac_code[table][0], e->ac_len[table][0]);
+    }
 }
 
 /// @brief Encode one 16-line strip of a cell: one restart interval, without its marker.
@@ -639,7 +760,9 @@ static void encode_cell_strip(encoder_t *e, const cell_t *cell, int32_t strip) {
         encode_block(e, &cell->cr[8 * strip][8 * m], CELL_W / 2, 1, &dc_pred[2]);
     }
     // Fill the last byte with ones.
-    if (e->bit_count > 0) put_bits(e, (1u << (8 - e->bit_count)) - 1, 8 - e->bit_count);
+    if (e->bit_count > 0) {
+        put_bits(e, (1u << (8 - e->bit_count)) - 1, 8 - e->bit_count);
+    }
     e->bits = 0;
 }
 

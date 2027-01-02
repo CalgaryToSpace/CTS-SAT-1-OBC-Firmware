@@ -42,7 +42,9 @@ static const char *base_name(const char *path) {
 static int32_t repair_mosaic(const uint8_t *in, const uint8_t *lost, uint32_t len, uint32_t scan_start, int32_t strips, encoder_t *e) {
     static cell_t grey;
     memset(&grey, 128, sizeof(grey));
-    for (uint32_t b = 0; b < scan_start; b++) put_byte(e, in[b]);
+    for (uint32_t b = 0; b < scan_start; b++) {
+        put_byte(e, in[b]);
+    }
 
     int32_t placed = 0, lost_count = 0;
     uint32_t start = scan_start;
@@ -52,19 +54,29 @@ static int32_t repair_mosaic(const uint8_t *in, const uint8_t *lost, uint32_t le
             damaged = true;
             continue;
         }
-        if (in[p] != 0xFF || p + 1 >= len || lost[p + 1]) continue;
+        if (in[p] != 0xFF || p + 1 >= len || lost[p + 1]) {
+            continue;
+        }
         const uint8_t marker = in[p + 1];
         int32_t end_of = -1; // The strip this marker ends.
-        if (marker >= 0xD0 && marker <= 0xD7) end_of = placed + ((marker - 0xD0 - placed) & 7);
-        else if (marker == 0xD9 || marker == 0xFE) end_of = strips - 1;
-        else continue;
+        if (marker >= 0xD0 && marker <= 0xD7) {
+            end_of = placed + ((marker - 0xD0 - placed) & 7);
+        } else if (marker == 0xD9 || marker == 0xFE) {
+            end_of = strips - 1;
+        } else {
+            continue;
+        }
         while (placed <= end_of && placed < strips) {
-            if (placed > 0) put_u16(e, 0xFFD0 + ((placed - 1) & 7));
+            if (placed > 0) {
+                put_u16(e, 0xFFD0 + ((placed - 1) & 7));
+            }
             if (damaged) {
                 encode_cell_strip(e, &grey, 0);
                 lost_count++;
             } else {
-                for (uint32_t b = start; b < p; b++) put_byte(e, in[b]);
+                for (uint32_t b = start; b < p; b++) {
+                    put_byte(e, in[b]);
+                }
             }
             placed++;
         }
@@ -85,14 +97,21 @@ int main(int argc, char **argv) {
     bool title = false, index = false, plain = false;
     int a = 1;
     for (; a < argc && strncmp(argv[a], "--", 2) == 0; a++) {
-        if (strncmp(argv[a], "--label=", 8) == 0) label = argv[a] + 8;
-        else if (strncmp(argv[a], "--cols=", 7) == 0) cols = atoi(argv[a] + 7);
-        else if (strncmp(argv[a], "--quality=", 10) == 0) quality = atoi(argv[a] + 10);
-        else if (strncmp(argv[a], "--lose=", 7) == 0) lose = atoi(argv[a] + 7);
-        else if (strcmp(argv[a], "--title") == 0) title = true;
-        else if (strcmp(argv[a], "--index") == 0) index = true;
-        else if (strcmp(argv[a], "--plain") == 0) plain = true;
-        else {
+        if (strncmp(argv[a], "--label=", 8) == 0) {
+            label = argv[a] + 8;
+        } else if (strncmp(argv[a], "--cols=", 7) == 0) {
+            cols = atoi(argv[a] + 7);
+        } else if (strncmp(argv[a], "--quality=", 10) == 0) {
+            quality = atoi(argv[a] + 10);
+        } else if (strncmp(argv[a], "--lose=", 7) == 0) {
+            lose = atoi(argv[a] + 7);
+        } else if (strcmp(argv[a], "--title") == 0) {
+            title = true;
+        } else if (strcmp(argv[a], "--index") == 0) {
+            index = true;
+        } else if (strcmp(argv[a], "--plain") == 0) {
+            plain = true;
+        } else {
             fprintf(stderr, "unknown option %s\n", argv[a]);
             return 2;
         }
@@ -141,12 +160,18 @@ int main(int argc, char **argv) {
                     percent = read_thumbnail(&j, &cell);
                     fclose(f);
                 }
-                if (percent > 0 && !plain) gain = brighten_if_dark(&cell, 16);
+                if (percent > 0 && !plain) {
+                    gain = brighten_if_dark(&cell, 16);
+                }
                 const char *name = base_name(photos[i]);
                 char text[16] = "";
-                if (strcmp(label, "time") == 0) snprintf(text, sizeof(text), "%.6s", name + 11);
-                else if (strcmp(label, "datetime") == 0) snprintf(text, sizeof(text), "%.2s%.2s_%.6s", name + 5, name + 8, name + 11);
-                else if (strcmp(label, "number") == 0) snprintf(text, sizeof(text), "%d", i + 1);
+                if (strcmp(label, "time") == 0) {
+                    snprintf(text, sizeof(text), "%.6s", name + 11);
+                } else if (strcmp(label, "datetime") == 0) {
+                    snprintf(text, sizeof(text), "%.2s%.2s_%.6s", name + 5, name + 8, name + 11);
+                } else if (strcmp(label, "number") == 0) {
+                    snprintf(text, sizeof(text), "%d", i + 1);
+                }
                 draw_caption(&cell, text);
                 fprintf(stderr, "%2d %s %d%% gain %d\n", i + 1, name, percent, gain);
             }
@@ -156,15 +181,21 @@ int main(int argc, char **argv) {
             }
             start[col][CELL_MCU_ROWS] = e.out_len;
         }
-        if (e.out_len > max_row_bytes) max_row_bytes = e.out_len;
+        if (e.out_len > max_row_bytes) {
+            max_row_bytes = e.out_len;
+        }
         e.out = out;
         e.out_size = sizeof(out);
         e.out_len = mosaic_len;
         for (int32_t strip = 0; strip < CELL_MCU_ROWS; strip++) {
             for (int32_t col = 0; col < cols; col++) {
-                if (marker > 0) put_u16(&e, 0xFFD0 + ((marker - 1) & 7));
+                if (marker > 0) {
+                    put_u16(&e, 0xFFD0 + ((marker - 1) & 7));
+                }
                 marker++;
-                for (uint32_t b = start[col][strip]; b < start[col][strip + 1]; b++) put_byte(&e, row_buf[b]);
+                for (uint32_t b = start[col][strip]; b < start[col][strip + 1]; b++) {
+                    put_byte(&e, row_buf[b]);
+                }
             }
         }
     }
@@ -174,7 +205,9 @@ int main(int argc, char **argv) {
         put_u16(&e, 0);
         for (int32_t i = 0; i < photo_count; i++) {
             const char *name = base_name(photos[i]);
-            for (int32_t k = 0; k < 17; k++) put_byte(&e, name[k]);
+            for (int32_t k = 0; k < 17; k++) {
+                put_byte(&e, name[k]);
+            }
             put_byte(&e, '\n');
         }
         const uint32_t length = e.out_len - length_at;
@@ -182,7 +215,9 @@ int main(int argc, char **argv) {
         out[length_at + 1] = length & 0xff;
     }
     put_u16(&e, 0xFFD9);
-    if (e.out_len > sizeof(out)) return 1;
+    if (e.out_len > sizeof(out)) {
+        return 1;
+    }
 
     const int32_t packets = (e.out_len + PACKET_SIZE - 1) / PACKET_SIZE;
     const uint32_t mosaic_len = e.out_len;

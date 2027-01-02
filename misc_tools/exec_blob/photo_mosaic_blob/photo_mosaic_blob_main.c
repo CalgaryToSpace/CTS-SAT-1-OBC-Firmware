@@ -133,7 +133,9 @@ static bool next_token(const char **src, char *dst, uint32_t dst_size) {
     uint32_t n = 0;
     const char *s = *src;
     while (*s != '\0' && *s != ARG_DELIM) {
-        if (n + 1 >= dst_size) return false;
+        if (n + 1 >= dst_size) {
+            return false;
+        }
         dst[n++] = *s++;
     }
     dst[n] = '\0';
@@ -145,7 +147,9 @@ static bool next_token(const char **src, char *dst, uint32_t dst_size) {
 static int32_t parse_digits(const char *s, int32_t len) {
     int32_t value = 0;
     for (int32_t i = 0; i < len; i++) {
-        if (s[i] < '0' || s[i] > '9') return -1;
+        if (s[i] < '0' || s[i] > '9') {
+            return -1;
+        }
         value = value * 10 + (s[i] - '0');
     }
     return value;
@@ -159,18 +163,24 @@ static bool is_date(const char *s) {
 /// @return What follows "key=" in `token`, or NULL if it doesn't start with that.
 static const char *kwarg_value(const char *token, const char *key) {
     while (*key != '\0') {
-        if (*token++ != *key++) return NULL;
+        if (*token++ != *key++) {
+            return NULL;
+        }
     }
     return (*token == '=') ? token + 1 : NULL;
 }
 
 /// @return NULL on success, or what's wrong.
 static const char *parse_args(const char *args_str, args_t *args) {
-    if (!next_token(&args_str, args->dir, sizeof(args->dir))) return "bad dir_path";
+    if (!next_token(&args_str, args->dir, sizeof(args->dir))) {
+        return "bad dir_path";
+    }
     if (!next_token(&args_str, args->date, sizeof(args->date)) || !is_date(args->date)) {
         return "bad date (need YYYY-MM-DD)";
     }
-    if (!next_token(&args_str, args->out_path, sizeof(args->out_path))) return "bad out_path";
+    if (!next_token(&args_str, args->out_path, sizeof(args->out_path))) {
+        return "bad out_path";
+    }
 
     args->from = 0;
     args->to = 235959;
@@ -178,21 +188,39 @@ static const char *parse_args(const char *args_str, args_t *args) {
     args->max_gain = 16;
     while (*args_str != '\0') {
         char token[24];
-        if (!next_token(&args_str, token, sizeof(token))) return "bad kwarg";
+        if (!next_token(&args_str, token, sizeof(token))) {
+            return "bad kwarg";
+        }
         const char *text;
         uint32_t *dst;
         int32_t digits = 0;
         uint32_t min = 1;
         uint32_t max;
-        if ((text = kwarg_value(token, "from")) != NULL) { dst = &args->from; digits = TIME_LEN; min = 0; max = 235959; }
-        else if ((text = kwarg_value(token, "to")) != NULL) { dst = &args->to; digits = TIME_LEN; min = 0; max = 235959; }
-        else if ((text = kwarg_value(token, "quality")) != NULL) { dst = &args->quality; max = 95; }
-        else if ((text = kwarg_value(token, "max_gain")) != NULL) { dst = &args->max_gain; max = 32; }
-        else return "unknown kwarg";
+        if ((text = kwarg_value(token, "from")) != NULL) {
+            dst = &args->from;
+            digits = TIME_LEN;
+            min = 0;
+            max = 235959;
+        } else if ((text = kwarg_value(token, "to")) != NULL) {
+            dst = &args->to;
+            digits = TIME_LEN;
+            min = 0;
+            max = 235959;
+        } else if ((text = kwarg_value(token, "quality")) != NULL) {
+            dst = &args->quality;
+            max = 95;
+        } else if ((text = kwarg_value(token, "max_gain")) != NULL) {
+            dst = &args->max_gain;
+            max = 32;
+        } else {
+            return "unknown kwarg";
+        }
 
         const int32_t len = strlen(text);
         const int32_t value = (len >= 1 && len <= TIME_LEN) ? parse_digits(text, len) : -1;
-        if (value < (int32_t)min || value > (int32_t)max || (digits > 0 && len != digits)) return "bad kwarg value";
+        if (value < (int32_t)min || value > (int32_t)max || (digits > 0 && len != digits)) {
+            return "bad kwarg value";
+        }
         *dst = value;
     }
     return NULL;
@@ -203,17 +231,25 @@ static const char *parse_args(const char *args_str, args_t *args) {
 /// @return The photo's time as an HHMMSS number, or -1 if `name` isn't a photo of this date.
 static int32_t photo_time(const char *name, const char *date) {
     const int32_t len = strlen(name);
-    if (len < DATE_LEN + 1 + TIME_LEN + 4 || len >= PHOTO_NAME_LEN) return -1;
+    if (len < DATE_LEN + 1 + TIME_LEN + 4 || len >= PHOTO_NAME_LEN) {
+        return -1;
+    }
     for (int32_t i = 0; i < DATE_LEN; i++) {
-        if (name[i] != date[i]) return -1;
+        if (name[i] != date[i]) {
+            return -1;
+        }
     }
     const char *ext = &name[len - 4];
-    if (name[DATE_LEN] != '_' || ext[0] != '.' || ext[1] != 'j' || ext[2] != 'p' || ext[3] != 'g') return -1;
+    if (name[DATE_LEN] != '_' || ext[0] != '.' || ext[1] != 'j' || ext[2] != 'p' || ext[3] != 'g') {
+        return -1;
+    }
     return parse_digits(&name[DATE_LEN + 1], TIME_LEN);
 }
 
 static void copy_name(char *dst, const char *src) {
-    for (int32_t i = 0; i < PHOTO_NAME_LEN; i++) dst[i] = src[i];
+    for (int32_t i = 0; i < PHOTO_NAME_LEN; i++) {
+        dst[i] = src[i];
+    }
 }
 
 /// @brief Fill `names` with the first MAX_PHOTOS photos of the date and time range, in time order.
@@ -223,27 +259,39 @@ static int32_t find_photos(const args_t *args, char names[MAX_PHOTOS][PHOTO_NAME
     lfs_dir_t dir;
     struct lfs_info info;
     int32_t err = lfs_dir_open(&LFS_filesystem, &dir, args->dir);
-    if (err < 0) return err;
+    if (err < 0) {
+        return err;
+    }
 
     r->photo_count = 0;
     r->next = -1;
     while ((err = lfs_dir_read(&LFS_filesystem, &dir, &info)) > 0) {
         pet_watchdog_if_due();
         const int32_t time = (info.type == LFS_TYPE_REG) ? photo_time(info.name, args->date) : -1;
-        if (time < 0 || (uint32_t)time < args->from || (uint32_t)time > args->to) continue;
+        if (time < 0 || (uint32_t)time < args->from || (uint32_t)time > args->to) {
+            continue;
+        }
 
         // LittleFS lists names in order, so this nearly always adds to the end.
         int32_t at = r->photo_count;
-        while (at > 0 && photo_time(names[at - 1], args->date) > time) at--;
+        while (at > 0 && photo_time(names[at - 1], args->date) > time) {
+            at--;
+        }
         int32_t left_out = -1;
         if (r->photo_count == MAX_PHOTOS) {
             left_out = (at == MAX_PHOTOS) ? time : photo_time(names[MAX_PHOTOS - 1], args->date);
-            if (r->next < 0 || left_out < r->next) r->next = left_out;
-            if (at == MAX_PHOTOS) continue;
+            if (r->next < 0 || left_out < r->next) {
+                r->next = left_out;
+            }
+            if (at == MAX_PHOTOS) {
+                continue;
+            }
         } else {
             r->photo_count++;
         }
-        for (int32_t i = r->photo_count - 1; i > at; i--) copy_name(names[i], names[i - 1]);
+        for (int32_t i = r->photo_count - 1; i > at; i--) {
+            copy_name(names[i], names[i - 1]);
+        }
         copy_name(names[at], info.name);
     }
     lfs_dir_close(&LFS_filesystem, &dir);
@@ -269,12 +317,16 @@ static void draw_photo(work_t *work, const args_t *args, const char *name, resul
         r->unreadable++;
         grey_cell(&work->cell);
     } else {
-        if (percent < 100) r->cut_off++;
+        if (percent < 100) {
+            r->cut_off++;
+        }
         brighten_if_dark(&work->cell, args->max_gain);
     }
 
     char caption[TIME_LEN + 1];
-    for (int32_t i = 0; i < TIME_LEN; i++) caption[i] = name[DATE_LEN + 1 + i];
+    for (int32_t i = 0; i < TIME_LEN; i++) {
+        caption[i] = name[DATE_LEN + 1 + i];
+    }
     caption[TIME_LEN] = '\0';
     draw_caption(&work->cell, caption);
 }
@@ -282,7 +334,9 @@ static void draw_photo(work_t *work, const args_t *args, const char *name, resul
 /// @return 0, or a negative LFS error code.
 static int32_t write_out(lfs_file_t *file, const uint8_t *data, uint32_t len, result_t *r) {
     const int32_t written = lfs_file_write(&LFS_filesystem, file, data, len);
-    if (written < 0) return written;
+    if (written < 0) {
+        return written;
+    }
     r->bytes += written;
     return ((uint32_t)written == len) ? 0 : LFS_ERR_IO;
 }
@@ -336,7 +390,9 @@ static int32_t write_mosaic(
                     strip_start[col][strip] = e->out_len;
                     encode_cell_strip(e, &work->cell, strip);
                 }
-                if (e->out_len + (COLS - 1 - col) * BLANK_CELL_MAX_BYTES <= MPI_BUFFER_SIZE) break;
+                if (e->out_len + (COLS - 1 - col) * BLANK_CELL_MAX_BYTES <= MPI_BUFFER_SIZE) {
+                    break;
+                }
                 // Too detailed to fit at this quality: leave its picture out.
                 e->out_len = cell_start;
                 grey_cell(&work->cell);
@@ -353,7 +409,9 @@ static int32_t write_mosaic(
                 }
                 marker++;
                 const uint16_t start = strip_start[col][strip];
-                if (err == 0) err = write_out(file, &row_buf[start], strip_start[col][strip + 1] - start, r);
+                if (err == 0) {
+                    err = write_out(file, &row_buf[start], strip_start[col][strip + 1] - start, r);
+                }
             }
         }
     }
@@ -415,11 +473,17 @@ uint8_t blob_main(
     }
     err = write_mosaic(&file, work, (uint8_t *)MPI_science_buffer_two, &args, start_ms, &r);
     const int32_t close_err = lfs_file_close(&LFS_filesystem, &file);
-    if (err == 0) err = close_err;
-    if (err < 0) lfs_remove(&LFS_filesystem, args.out_path);
+    if (err == 0) {
+        err = close_err;
+    }
+    if (err < 0) {
+        lfs_remove(&LFS_filesystem, args.out_path);
+    }
 
     char next[12] = "null";
-    if (r.next >= 0) snprintf(next, sizeof(next), "\"%06ld\"", (long)r.next);
+    if (r.next >= 0) {
+        snprintf(next, sizeof(next), "\"%06ld\"", (long)r.next);
+    }
     const int32_t last = (r.drawn > 0) ? r.drawn - 1 : 0;
     snprintf(
         response_buf, response_buf_len,

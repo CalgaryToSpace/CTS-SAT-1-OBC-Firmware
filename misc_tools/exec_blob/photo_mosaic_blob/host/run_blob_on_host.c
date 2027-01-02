@@ -41,8 +41,12 @@ static struct { const void *key; struct dirent **list; int count, at; } listing;
 
 void STM32_pet_watchdog(void) {
     const uint32_t gap = TIME_uptime_ms_from_tim6 - STM32_watchdog_uptime_last_pet_ms;
-    if (gap > longest_unpetted_ms) longest_unpetted_ms = gap;
-    if (gap < 200) printf("PROBLEM: watchdog petted after %u ms\n", gap);
+    if (gap > longest_unpetted_ms) {
+        longest_unpetted_ms = gap;
+    }
+    if (gap < 200) {
+        printf("PROBLEM: watchdog petted after %u ms\n", gap);
+    }
     STM32_watchdog_uptime_last_pet_ms = TIME_uptime_ms_from_tim6;
 }
 
@@ -51,7 +55,11 @@ static void full_path(char *dst, size_t size, const char *path) {
 }
 
 static FILE *find(const void *key) {
-    for (int i = 0; i < 8; i++) if (files[i].key == key) return files[i].f;
+    for (int i = 0; i < 8; i++) {
+        if (files[i].key == key) {
+            return files[i].f;
+        }
+    }
     printf("PROBLEM: a file was used that isn't open\n");
     exit(1);
 }
@@ -62,9 +70,13 @@ int lfs_file_open(lfs_t *lfs, lfs_file_t *file, const char *path, int flags) {
     struct stat st;
     full_path(p, sizeof(p), path);
     const int exists = stat(p, &st) == 0;
-    if ((flags & LFS_O_CREAT) && (flags & LFS_O_EXCL) && exists) return LFS_ERR_EXIST;
+    if ((flags & LFS_O_CREAT) && (flags & LFS_O_EXCL) && exists) {
+        return LFS_ERR_EXIST;
+    }
     FILE *f = fopen(p, (flags & LFS_O_CREAT) ? "wb" : "rb");
-    if (f == NULL) return LFS_ERR_NOENT;
+    if (f == NULL) {
+        return LFS_ERR_NOENT;
+    }
     for (int i = 0; i < 8; i++) {
         if (files[i].key == NULL) {
             files[i].key = file;
@@ -84,14 +96,20 @@ lfs_ssize_t lfs_file_read(lfs_t *lfs, lfs_file_t *file, void *buffer, lfs_size_t
 
 lfs_ssize_t lfs_file_write(lfs_t *lfs, lfs_file_t *file, const void *buffer, lfs_size_t size) {
     (void)lfs;
-    if (disk_bytes >= 0 && (disk_bytes -= size) < 0) return LFS_ERR_NOSPC;
+    if (disk_bytes >= 0 && (disk_bytes -= size) < 0) {
+        return LFS_ERR_NOSPC;
+    }
     return (lfs_ssize_t)fwrite(buffer, 1, size, find(file));
 }
 
 int lfs_file_close(lfs_t *lfs, lfs_file_t *file) {
     (void)lfs;
     fclose(find(file));
-    for (int i = 0; i < 8; i++) if (files[i].key == file) files[i].key = NULL;
+    for (int i = 0; i < 8; i++) {
+        if (files[i].key == file) {
+            files[i].key = NULL;
+        }
+    }
     open_files--;
     return 0;
 }
@@ -112,7 +130,9 @@ int lfs_dir_open(lfs_t *lfs, lfs_dir_t *dir, const char *path) {
     char p[1024];
     full_path(p, sizeof(p), path);
     listing.count = scandir(p, &listing.list, NULL, getenv("REVERSE") ? reversed : alphasort);
-    if (listing.count < 0) return LFS_ERR_NOENT;
+    if (listing.count < 0) {
+        return LFS_ERR_NOENT;
+    }
     listing.key = dir;
     listing.at = 0;
     open_files++;
@@ -121,7 +141,9 @@ int lfs_dir_open(lfs_t *lfs, lfs_dir_t *dir, const char *path) {
 
 int lfs_dir_read(lfs_t *lfs, lfs_dir_t *dir, struct lfs_info *info) {
     (void)lfs;
-    if (listing.key != dir || listing.at >= listing.count) return 0;
+    if (listing.key != dir || listing.at >= listing.count) {
+        return 0;
+    }
     const struct dirent *d = listing.list[listing.at++];
     memset(info, 0, sizeof(*info));
     info->type = (d->d_type == DT_DIR) ? LFS_TYPE_DIR : LFS_TYPE_REG;
@@ -131,7 +153,9 @@ int lfs_dir_read(lfs_t *lfs, lfs_dir_t *dir, struct lfs_info *info) {
 
 int lfs_dir_close(lfs_t *lfs, lfs_dir_t *dir) {
     (void)lfs;
-    if (listing.key == dir) open_files--;
+    if (listing.key == dir) {
+        open_files--;
+    }
     return 0;
 }
 
@@ -141,9 +165,15 @@ int main(int argc, char **argv) {
         return 2;
     }
     root = argv[1];
-    if (getenv("READ_MS")) read_ms = atoi(getenv("READ_MS"));
-    if (getenv("DISK_BYTES")) disk_bytes = atol(getenv("DISK_BYTES"));
-    if (getenv("MPI_ON")) MPI_current_uart_rx_mode = 1;
+    if (getenv("READ_MS")) {
+        read_ms = atoi(getenv("READ_MS"));
+    }
+    if (getenv("DISK_BYTES")) {
+        disk_bytes = atol(getenv("DISK_BYTES"));
+    }
+    if (getenv("MPI_ON")) {
+        MPI_current_uart_rx_mode = 1;
+    }
     // Old MPI data in the buffers, and a guard past the end of each.
     memset((void *)MPI_science_buffer_one, 0xA5, sizeof(MPI_science_buffer_one));
     memset((void *)MPI_science_buffer_two, 0xA5, sizeof(MPI_science_buffer_two));
@@ -157,7 +187,11 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
-    if (open_files != 0) printf("PROBLEM: %d files left open\n", open_files);
-    if (longest_unpetted_ms > 15000) printf("PROBLEM: %u ms without petting the watchdog\n", longest_unpetted_ms);
+    if (open_files != 0) {
+        printf("PROBLEM: %d files left open\n", open_files);
+    }
+    if (longest_unpetted_ms > 15000) {
+        printf("PROBLEM: %u ms without petting the watchdog\n", longest_unpetted_ms);
+    }
     return code;
 }
